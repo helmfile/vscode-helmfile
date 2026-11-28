@@ -262,10 +262,12 @@ chart-aware assistance inside `<chart>/templates/` files
   element keys when items vary). Innermost binding wins, matching Go
   template scoping.
 - `include "…"` / `template "…"` complete named template (`define`)
-  names across all files under `templates/`, and calling a name with no
-  matching `define` produces a warning with a **Create define** quick
-  fix that appends a skeleton to `_helpers.tpl` (creating the file when
-  missing).
+  names across all files under `templates/` **and the whole chart tree** —
+  parent and subcharts share one template set in Helm, so a subchart
+  helper defined in the parent resolves too — and calling a name with no
+  matching `define` anywhere in the tree produces a warning with a
+  **Create define** quick fix that appends a skeleton to `_helpers.tpl`
+  (creating the file when missing).
 - Inline value hints show the effective value of `.Values` references
   right after the code, with a tooltip naming the source (`chart
   values.yaml`, overlay file, `set:` entry). Disable with

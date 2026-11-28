@@ -2011,7 +2011,7 @@ function httpQuery0(_index: unknown): Parameters<typeof import('../src/completio
     const nextStamp = () => ++unusedStamp;
     unusedDefineDiagnostics(doc, contextFor(tpl, nextStamp()) ?? {} as never, capturedUnused as never);
     const messages = capturedUnused.map(d => d.message);
-    check('unused define reported', capturedUnused.some(d => d.message === 'Define "demo.orphan" is never used in this chart'), JSON.stringify(messages));
+    check('unused define reported', capturedUnused.some(d => d.message === 'Define "demo.orphan" is never used in this chart tree'), JSON.stringify(messages));
     check('define used from deployment stays clean', !messages.some(m => m.includes('"demo.used"')), JSON.stringify(messages));
     check('dead island (only unused callers) reported', messages.some(m => m.includes('"demo.island"')), JSON.stringify(messages));
     const orphan = capturedUnused.find(d => d.message.includes('"demo.orphan"'));
@@ -2033,6 +2033,97 @@ function httpQuery0(_index: unknown): Parameters<typeof import('../src/completio
     const targetRange = (target as unknown as { range: import('vscode').Range }).range;
     const removeAction = provider.provideCodeActions(doc, targetRange, { diagnostics: [target] } as never, {} as never);
     check('remove unused define quickfix offered', removeAction.some(a => a.title === 'Remove unused define "demo.orphan"'), JSON.stringify(removeAction.map(a => a.title)));
+}
+
+
+// ---------------------------------------------------------------- named templates across the chart tree
+{
+    // Helm compiles parent + subchart templates into one shared template
+    // set: `include` reaches `define`s across the whole chart tree.
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'chart-tree-'));
+    fs.mkdirSync(path.join(parent, 'templates'));
+    fs.writeFileSync(path.join(parent, 'Chart.yaml'), 'apiVersion: v2\nname: parentchart\n');
+    fs.writeFileSync(path.join(parent, 'values.yaml'), 'a: 1\n');
+    const parentHelpers = path.join(parent, 'templates', '_helpers.tpl');
+    fs.writeFileSync(parentHelpers, '{{- define "parent.helper" -}}P{{- end -}}\n');
+    const parentCm = path.join(parent, 'templates', 'cm.yaml');
+    fs.writeFileSync(parentCm, 'note: {{ include "sub.helper" . }}\n');
+    const sub = path.join(parent, 'charts', 'sub');
+    fs.mkdirSync(path.join(sub, 'templates'), { recursive: true });
+    fs.writeFileSync(path.join(sub, 'Chart.yaml'), 'apiVersion: v2\nname: subchart\n');
+    fs.writeFileSync(path.join(sub, 'values.yaml'), 'b: 2\n');
+    const subHelpers = path.join(sub, 'templates', '_helpers.tpl');
+    fs.writeFileSync(subHelpers, '{{- define "sub.helper" -}}S{{- end -}}\n');
+    const subCm = path.join(sub, 'templates', 'cm.yaml');
+    fs.writeFileSync(subCm, 'note: {{ include "parent.helper" . }}\n');
+
+    const { chartTreeRoots, chartTreeDefinesFor, chartTreeCallsFor } = require('../src/chartDefines') as typeof import('../src/chartDefines');
+    const { chartTemplateContextFor: contextFor } = require('../src/chartContext') as typeof import('../src/chartContext');
+    let treeStamp = Date.now();
+    const nextTreeStamp = () => ++treeStamp;
+
+    const subRoots = chartTreeRoots(sub);
+    check('subchart sees itself and the parent chart', subRoots[0] === sub && subRoots.includes(parent), JSON.stringify(subRoots));
+    check('parent chart sees its subchart', chartTreeRoots(parent).includes(sub), JSON.stringify(chartTreeRoots(parent)));
+    const subCmText = fs.readFileSync(subCm, 'utf8');
+    const subContext = contextFor(subCm, nextTreeStamp())!;
+    const treeDefineNames = chartTreeDefinesFor(subContext, nextTreeStamp()).map(d => d.name);
+    check('subchart tree defines include parent define', treeDefineNames.includes('parent.helper') && treeDefineNames.includes('sub.helper'), JSON.stringify(treeDefineNames));
+    check('tree calls span both charts', chartTreeCallsFor(subContext, nextTreeStamp()).some(c => c.name === 'sub.helper'), 'no sub.helper call found');
+
+    // No missing-define warnings for cross-chart includes, either direction.
+    const { HelmfileDiagnostics } = require('../src/inspection') as typeof import('../src/inspection');
+    const { EnvironmentService } = require('../src/settings') as typeof import('../src/settings');
+    const diagnostics = new HelmfileDiagnostics(new EnvironmentService({ workspaceState: { get: () => 'default', update: async () => undefined } } as never));
+    const capturedTree: Array<{ message: string }> = [];
+    (diagnostics as unknown as { collection: { set: (_u: unknown, list: unknown[]) => void } }).collection = { set: (_u, list) => { capturedTree.length = 0; capturedTree.push(...(list as { message: string }[])); } };
+    const docOf = (file: string, text: string) => ({
+        uri: vscode.Uri.file(file),
+        getText: () => text,
+        positionAt: (offset: number) => {
+            const lines = text.split('\n');
+            let line = 0, seen = 0;
+            for (let i = 0; i < lines.length; i++) { seen += lines[i].length + 1; if (offset < seen) { line = i; break; } }
+            return new vscode.Position(line, Math.max(0, offset - lines.slice(0, line).reduce((n, l) => n + l.length + 1, 0)));
+        },
+    }) as never;
+    diagnostics.analyze(docOf(subCm, subCmText));
+    check('subchart include of parent define stays clean', capturedTree.length === 0, JSON.stringify(capturedTree.map(d => d.message)));
+    const parentCmText = fs.readFileSync(parentCm, 'utf8');
+    diagnostics.analyze(docOf(parentCm, parentCmText));
+    check('parent include of subchart define stays clean', capturedTree.length === 0, JSON.stringify(capturedTree.map(d => d.message)));
+
+    // A parent define used only from the subchart is not unused.
+    const parentHelpersText = fs.readFileSync(parentHelpers, 'utf8');
+    diagnostics.analyze(docOf(parentHelpers, parentHelpersText));
+    check('parent define used only from subchart not unused', !capturedTree.some(d => d.message.includes('never used')), JSON.stringify(capturedTree.map(d => d.message)));
+
+    // Go-to-definition and references cross chart boundaries.
+    const { chartTemplateDefinitionAt, chartTemplateReferenceSpans, chartTemplateRenameEdits } = require('../src/referenceEngine') as typeof import('../src/referenceEngine');
+    const subOffset = subCmText.indexOf('parent.helper');
+    const origin = chartTemplateDefinitionAt(subCm, subCmText, subOffset, subContext, 'default');
+    check('definition of parent define jumps into parent helpers', origin != null && origin.file === parentHelpers, JSON.stringify(origin));
+    const refs = chartTemplateReferenceSpans(subCm, subCmText, subOffset, subContext, { read: (file: string) => fs.readFileSync(file, 'utf8') });
+    check('references of parent define include both charts',
+        refs.some(r => r.file === parentHelpers) && refs.some(r => r.file === subCm) && refs.length === 2,
+        JSON.stringify(refs));
+    const renameEdits = chartTemplateRenameEdits(subCm, subCmText, subOffset, 'parent.renamed', subContext, { read: (file: string) => fs.readFileSync(file, 'utf8') });
+    check('rename retargets parent define and subchart call',
+        renameEdits != null && renameEdits.some(e => e.file === parentHelpers) && renameEdits.some(e => e.file === subCm && e.newText === 'parent.renamed'),
+        JSON.stringify(renameEdits));
+
+    // include "" completion inside the subchart offers parent defines.
+    const { HelmfileCompletionProvider } = require('../src/completion') as typeof import('../src/completion');
+    const includeText = 'note: {{ include "p';
+    const includeDoc = {
+        uri: vscode.Uri.file(subCm),
+        getText: () => includeText,
+        offsetAt: (pos: { line: number; character: number }) => pos.line === 0 ? pos.character : includeText.length,
+        positionAt: (offset: number) => new vscode.Position(0, offset),
+    } as never;
+    const includeItems = new HelmfileCompletionProvider(() => 'default').provideCompletionItems(includeDoc, new vscode.Position(0, includeText.length)) as vscode.CompletionList;
+    const includeLabels = includeItems.items.map(i => String(i.label));
+    check('subchart include completion offers parent defines', includeLabels.includes('parent.helper'), JSON.stringify(includeLabels));
 }
 
 

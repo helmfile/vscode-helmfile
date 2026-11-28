@@ -169,11 +169,14 @@ async function main(): Promise<void> {
     }, null, 2));
     fs2.writeFileSync(path.join(chartWs, 'charts', 'demo', 'charts', 'sidecar', 'Chart.yaml'), 'apiVersion: v2\nname: sidecar\nversion: 0.1.0\n');
     fs2.writeFileSync(path.join(chartWs, 'charts', 'demo', 'charts', 'sidecar', 'values.yaml'), 'port: 9090\n');
+    fs2.mkdirSync(path.join(chartWs, 'charts', 'demo', 'charts', 'sidecar', 'templates'));
+    fs2.writeFileSync(path.join(chartWs, 'charts', 'demo', 'charts', 'sidecar', 'templates', '_helpers.tpl'), '{{- define "sidecar.greet" -}}hi{{- end -}}\n');
+    fs2.writeFileSync(path.join(chartWs, 'charts', 'demo', 'charts', 'sidecar', 'templates', 'cm.yaml'), 'note: {{ include "demo.name" . }}\n');
     fs2.writeFileSync(path.join(chartWs, 'charts', 'demo', 'templates', '_helpers.tpl'),
         '{{- define "demo.name" -}}\n{{ .Chart.Name }}\n{{- end -}}\n' +
         '{{- define "demo.idList" -}}\n{{- $ids := . | default list -}}\n{{- if not (kindIs "slice" $ids) -}}{{- $ids = list $ids -}}{{- end -}}\n[{{ range $i, $v := $ids }}{{ if $i }},{{ end }}{{ printf "%q" (toString $v) }}{{ end }}]\n{{- end -}}\n');
     const chartTemplate = path.join(chartWs, 'charts', 'demo', 'templates', 'deployment.yaml');
-    fs2.writeFileSync(chartTemplate, 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {{ include "demo.name" . }}\nspec:\n  replicas: {{ .Values.replicaCount }}\n  args: [{{ range $i, $v := .Values.ports }}{{ if $i }},{{ end }}{{ $v.port }}{{ end }}]\n');
+    fs2.writeFileSync(chartTemplate, 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {{ include "demo.name" . }}\nspec:\n  replicas: {{ .Values.replicaCount }}\n  args: [{{ range $i, $v := .Values.ports }}{{ if $i }},{{ end }}{{ $v.port }}{{ end }}]\nnote: {{ include "sidecar.greet" . }}\n');
     try {
         const chartUri = vscode.Uri.file(chartTemplate);
         const cdoc = await vscode.workspace.openTextDocument(chartUri);
@@ -219,6 +222,27 @@ async function main(): Promise<void> {
         const includeOffset = cdoc.getText().indexOf('"demo.name"') + 1;
         const includeDefs = (await vscode.commands.executeCommand('vscode.executeDefinitionProvider', chartUri, cdoc.positionAt(includeOffset))) as vscode.Location[];
         check('include definition jumps to define', includeDefs.length > 0 && includeDefs[0].uri.fsPath.endsWith('_helpers.tpl'), `defs=${includeDefs.length}`);
+
+        // Named templates are shared across the whole chart tree: the
+        // subchart reaches the parent's define and vice versa.
+        const sidecarCmUri = vscode.Uri.file(path.join(chartWs, 'charts', 'demo', 'charts', 'sidecar', 'templates', 'cm.yaml'));
+        const sidecarCmDoc = await vscode.workspace.openTextDocument(sidecarCmUri);
+        await vscode.window.showTextDocument(sidecarCmDoc);
+        await sleep(600);
+        check('sidecar template languageId=helmfile', sidecarCmDoc.languageId === 'helmfile', `got '${sidecarCmDoc.languageId}'`);
+        const sidecarDiags = vscode.languages.getDiagnostics(sidecarCmUri).filter(d => d.source === 'helmfile');
+        check('subchart include of parent define stays clean', sidecarDiags.length === 0, JSON.stringify(sidecarDiags.map(d => d.message.slice(0, 60))));
+        const sidecarIncludeOffset = sidecarCmDoc.getText().indexOf('"demo.name"') + 1;
+        const sidecarDefs = (await vscode.commands.executeCommand('vscode.executeDefinitionProvider', sidecarCmUri, sidecarCmDoc.positionAt(sidecarIncludeOffset))) as vscode.Location[];
+        check('subchart include definition jumps to parent define',
+            sidecarDefs.length > 0 && sidecarDefs[0].uri.fsPath.endsWith(path.join('charts', 'demo', 'templates', '_helpers.tpl')),
+            `defs=${sidecarDefs.length} ${sidecarDefs[0]?.uri.fsPath ?? ''}`);
+        const parentIncludeOffset = cdoc.getText().indexOf('"sidecar.greet"') + 1;
+        const parentSideDefs = (await vscode.commands.executeCommand('vscode.executeDefinitionProvider', chartUri, cdoc.positionAt(parentIncludeOffset))) as vscode.Location[];
+        check('parent include definition jumps to subchart define',
+            parentSideDefs.length > 0 && parentSideDefs[0].uri.fsPath.endsWith(path.join('sidecar', 'templates', '_helpers.tpl')),
+            `defs=${parentSideDefs.length} ${parentSideDefs[0]?.uri.fsPath ?? ''}`);
+        await vscode.window.showTextDocument(cdoc);
 
         const helpersUri = vscode.Uri.file(path.join(chartWs, 'charts', 'demo', 'templates', '_helpers.tpl'));
         const helpersDoc = await vscode.workspace.openTextDocument(helpersUri);

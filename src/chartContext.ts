@@ -11,7 +11,7 @@ import { isStateFileName } from './values';
 import { parseTree, mappingGet, scalarPathText, type YNode, type YTree } from './yamlTree';
 import { chartSupportEnabled } from './settings';
 
-const CHART_MARKERS = ['Chart.yaml', 'Chart.yml'];
+export const CHART_MARKERS = ['Chart.yaml', 'Chart.yml'];
 /** How many directories to walk up looking for a Chart.yaml. */
 const MAX_WALK = 16;
 

@@ -8,7 +8,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { TemplateScanner } from './templateScanner';
-import type { ChartTemplateContext } from './chartContext';
+import { CHART_MARKERS, type ChartTemplateContext } from './chartContext';
 
 export interface ChartDefine {
     /** Template name as written in the declaration, e.g. `mychart.name`. */
@@ -39,6 +39,9 @@ export interface ChartCall extends TemplateCall {
 const MAX_FILES = 200;
 const MAX_DEFINES = 500;
 const MAX_FILE_BYTES = 512 * 1024;
+/** Upper bounds for the whole chart tree (parent + subcharts). */
+const MAX_TREE_ROOTS = 32;
+const MAX_TREE_DEFINES = 1000;
 
 const OPENERS = new Set(['if', 'range', 'with', 'define', 'block']);
 
@@ -167,6 +170,90 @@ function collectCalls(root: string, current: { readonly file: string; readonly t
         if (calls.length >= MAX_DEFINES) break;
     }
     return calls;
+}
+
+/* ------------------------- chart-tree scope ------------------------- */
+
+/** True when `dir` itself is a chart root (holds a Chart.yaml/Chart.yml). */
+function isChartRoot(dir: string): boolean {
+    return CHART_MARKERS.some(marker => fs.existsSync(path.join(dir, marker)));
+}
+
+/**
+ * Chart roots visible from `root`: the chart itself, its ancestors
+ * (nearest first) and every vendored subchart under `charts/`. Helm
+ * compiles named templates into one shared template set for the whole
+ * chart tree, so an `include` in a subchart can reach a `define` in the
+ * parent and vice versa. Packed `.tgz` dependencies are not unpacked here.
+ */
+export function chartTreeRoots(root: string): readonly string[] {
+    const roots: string[] = [root];
+    let dir = path.dirname(path.resolve(root));
+    for (let depth = 0; depth < 16; depth++) {
+        if (isChartRoot(dir)) roots.push(dir);
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+    }
+    for (let index = 0; index < roots.length && roots.length < MAX_TREE_ROOTS; index++) {
+        const chartsDir = path.join(roots[index], 'charts');
+        let entries: fs.Dirent[];
+        try {
+            entries = fs.readdirSync(chartsDir, { withFileTypes: true });
+        } catch {
+            continue;
+        }
+        for (const entry of entries) {
+            if (roots.length >= MAX_TREE_ROOTS) break;
+            if (!entry.isDirectory()) continue;
+            const child = path.join(chartsDir, entry.name);
+            if (isChartRoot(child)) roots.push(child);
+        }
+    }
+    return roots;
+}
+
+let treeMemo: { stamp: number; root: string; current: string; value: readonly ChartDefine[] } = { stamp: -1, root: '', current: '', value: [] };
+
+/**
+ * Named templates of the whole chart tree — the current chart's files
+ * first (lookups prefer them), then ancestors, then subcharts.
+ */
+export function chartTreeDefinesFor(
+    context: ChartTemplateContext,
+    stamp: number,
+    current?: { readonly file: string; readonly text: string } | null,
+): readonly ChartDefine[] {
+    const cur = current ?? null;
+    if (treeMemo.stamp !== stamp || treeMemo.root !== context.root || treeMemo.current !== cur?.file) {
+        const defines: ChartDefine[] = [];
+        for (const root of chartTreeRoots(context.root)) {
+            defines.push(...collectDefines(root, cur));
+            if (defines.length >= MAX_TREE_DEFINES) break;
+        }
+        treeMemo = { stamp, root: context.root, current: cur?.file ?? '', value: defines.slice(0, MAX_TREE_DEFINES) };
+    }
+    return treeMemo.value;
+}
+
+let treeCallMemo: { stamp: number; root: string; current: string; value: readonly ChartCall[] } = { stamp: -1, root: '', current: '', value: [] };
+
+/** `include`/`template` call sites across the whole chart tree's template files. */
+export function chartTreeCallsFor(
+    context: ChartTemplateContext,
+    stamp: number,
+    current?: { readonly file: string; readonly text: string } | null,
+): readonly ChartCall[] {
+    const cur = current ?? null;
+    if (treeCallMemo.stamp !== stamp || treeCallMemo.root !== context.root || treeCallMemo.current !== cur?.file) {
+        const calls: ChartCall[] = [];
+        for (const root of chartTreeRoots(context.root)) {
+            calls.push(...collectCalls(root, cur));
+            if (calls.length >= MAX_TREE_DEFINES) break;
+        }
+        treeCallMemo = { stamp, root: context.root, current: cur?.file ?? '', value: calls.slice(0, MAX_TREE_DEFINES) };
+    }
+    return treeCallMemo.value;
 }
 
 /** Every readable file under `<root>/templates/` with its text; `current` overrides its own file. */
