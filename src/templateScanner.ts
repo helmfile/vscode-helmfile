@@ -109,16 +109,14 @@ export class TemplateScanner {
             for (let j = action.start; j < action.end; j++) {
                 if (result[j] !== '\n' && result[j] !== '\r') result[j] = fill;
             }
-            // Glue colons between two actions — `image: {{ .repo }}:{{ .tag }}` —
-            // read as `key: :` once both actions blank out, which the YAML
-            // parser rejects ("nested mappings are not allowed in compact
-            // mapping"). The colon is template glue, not structure: fill it.
+            // Glue colons — a ':' hugging an action boundary is template
+            // glue (`image: {{ .repo }}:{{ .tag }}`, `image: nginx:{{ .tag }}`,
+            // `image: {{ .repo }}:latest`), not YAML structure: a real
+            // separator ':' is always followed by a space or a line end.
+            // Fill it so the masked text keeps parsing as one plain scalar.
             if (depth === 0) {
-                const next = actions[a + 1];
-                const gap = next ? text.slice(action.end, next.start) : '';
-                if (next && !gap.includes('\n') && /^\s*:\s*$/.test(gap)) {
-                    result[action.end + gap.indexOf(':')] = 'x';
-                }
+                if (text[action.end] === ':') result[action.end] = 'x';
+                if (action.start > 0 && text[action.start - 1] === ':') result[action.start - 1] = 'x';
             }
             i = Math.max(i, action.end - 1);
         }

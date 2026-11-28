@@ -1456,6 +1456,25 @@ function httpQuery0(_index: unknown): Parameters<typeof import('../src/completio
     diagnostics.analyze(offsetDoc(flowFile, 'image: {{ .Values.repo }}:{{ .Values.tag }}\nname: "{{ .Values.repo }}:{{ .Values.tag }}"\n'));
     check('glue colon between actions stays clean', captured.length === 0, JSON.stringify(captured.map(d => (d as { message: string }).message)));
 
+    // Half-templated scalars: the glue colon hugs only ONE action. A real
+    // YAML separator ':' is always followed by a space or line end, so a
+    // boundary-adjacent ':' is template glue and must be filled too.
+    captured.length = 0;
+    diagnostics.analyze(offsetDoc(flowFile, 'image: {{ .Values.repo }}:latest\n'));
+    check('glue colon after action with literal suffix stays clean', captured.length === 0, JSON.stringify(captured.map(d => (d as { message: string }).message)));
+    captured.length = 0;
+    diagnostics.analyze(offsetDoc(flowFile, 'image: nginx:{{ .Values.tag }}\n'));
+    check('glue colon before action with literal prefix stays clean', captured.length === 0, JSON.stringify(captured.map(d => (d as { message: string }).message)));
+    captured.length = 0;
+    diagnostics.analyze(offsetDoc(flowFile, 'image: {{ .Values.repo }}:{{ .Values.registry }}:latest\n'));
+    check('multiple glue colons stay clean', captured.length === 0, JSON.stringify(captured.map(d => (d as { message: string }).message)));
+    captured.length = 0;
+    diagnostics.analyze(offsetDoc(flowFile, 'image: nginx:1.25\n'));
+    check('plain scalar with colon stays clean', captured.length === 0, JSON.stringify(captured.map(d => (d as { message: string }).message)));
+    captured.length = 0;
+    diagnostics.analyze(offsetDoc(flowFile, '{{ .Values.key }}: value\n'));
+    check('templated key line stays clean', captured.length === 0, JSON.stringify(captured.map(d => (d as { message: string }).message)));
+
     // The same key in two different conditional branches never coexists.
     captured.length = 0;
     diagnostics.analyze(offsetDoc(flowFile, [
