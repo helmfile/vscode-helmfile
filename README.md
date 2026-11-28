@@ -209,7 +209,10 @@ yaml.gotmpl,yml.gotmpl}` (sorted). Layouts the CLI would refuse to run
   strict-decodes them at run time.
 - Missing-file warnings when a `values:` / `secrets:` / `bases:` /
   `helmfiles:` entry points at a file that does not exist, with a quick fix
-  that creates it (parent directories included).
+  that creates it (parent directories included). The warning honours
+  `missingFileHandler`: only `Error` keeps it — `Warn` / `Info` / `Debug`
+  silence it, per release/environment or for the whole state. `secrets:`
+  entries with a URI scheme (`vault://…`) are left to the secrets backend.
 - Unclosed / empty / orphan Go template delimiters and unmatched
   `if` / `range` / `with` / `define` / `block` blocks, plus YAML syntax
   errors — each with quick fixes.
@@ -271,7 +274,11 @@ chart-aware assistance inside `<chart>/templates/` files
 - `include "…"` / `template "…"` complete named template (`define`)
   names across all files under `templates/` **and the whole chart tree** —
   parent and subcharts share one template set in Helm, so a subchart
-  helper defined in the parent resolves too — and calling a name with no
+  helper defined in the parent resolves too. Packaged dependencies
+  (`charts/<name>-<version>.tgz`) are read in memory: their templates
+  join the tree, and `.Subcharts.<name>.Values` resolves against their
+  `values.yaml` (overlaid by the parent's `<name>:` defaults) just like
+  unpacked ones. Calling a name with no
   matching `define` anywhere in the tree produces a warning with a
   **Create define** quick fix that appends a skeleton to `_helpers.tpl`
   (creating the file when missing).

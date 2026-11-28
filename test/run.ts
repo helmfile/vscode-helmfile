@@ -6,6 +6,7 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
+import { execFileSync } from 'node:child_process';
 import * as vscode from 'vscode';
 import { TemplateScanner } from '../src/templateScanner';
 import { templateBlocks, unclosedActions } from '../src/inspection';
@@ -27,6 +28,8 @@ import { parseCompletionPath, parseTree } from '../src/yamlTree';
 import { tokenizeAction, SEMANTIC_TOKEN_TYPES, HelmfileSemanticTokensProvider } from '../src/semanticTokens';
 import { helmfileSymbols } from '../src/symbolEngine';
 import { HelmfileCodeActionProvider } from '../src/codeActions';
+import { chartTemplateContextFor, isChartTemplateFile } from '../src/chartContext';
+import { chartModelFor } from '../src/chartModel';
 
 const EXAMPLES = path.resolve(__dirname, '../examples');
 const STATE = vscode.Uri.file(path.join(EXAMPLES, 'helmfile.yaml.gotmpl'));
@@ -362,6 +365,22 @@ entries:
     fs.writeFileSync(path.join(hdRoot, 'helmfile.yaml'), 'releases:\n  - name: flat\n');
     const hdState2 = stateFor(fragValues);
     check('helmfile.d beats sibling helmfile.yaml', hdState2?.uri.fsPath.endsWith(path.join('helmfile.d', '00-defaults.yaml')) === true, hdState2?.uri.fsPath);
+
+    // helmfile.d fragments are separate states (verified against helmfile
+    // v1.7.1): an environment declared in one file does not apply to a
+    // release in another, so a chart under this layout resolves against the
+    // anchored fragment only — never against a merged view of the directory.
+    fs.mkdirSync(path.join(hdRoot, 'charts', 'app', 'templates'), { recursive: true });
+    fs.writeFileSync(path.join(hdRoot, 'charts', 'app', 'Chart.yaml'), 'name: app\nversion: 0.1.0\n');
+    fs.writeFileSync(path.join(hdRoot, 'charts', 'app', 'values.yaml'), 'replicas: 1\n');
+    fs.writeFileSync(path.join(hdRoot, 'helmfile.d', '00-defaults.yaml'), 'releases:\n  - name: app\n    chart: ../charts/app\n    values:\n      - ../applications/values/app.yaml\n');
+    bumpContentVersion();
+    const hdTpl = path.join(hdRoot, 'charts', 'app', 'templates', 'd.yaml');
+    fs.writeFileSync(hdTpl, '');
+    const hdContext = chartTemplateContextFor(hdTpl, 1) as unknown as import('../src/chartContext').ChartTemplateContext;
+    const hdModel = chartModelFor(hdContext, 1, 'default');
+    check('chart values resolve against the anchored helmfile.d fragment', hdModel?.valueAt(['replicas'])?.preview === '2', JSON.stringify(hdModel?.valueAt(['replicas'])));
+    check('helmfile.d chart files are chart templates', hdContext != null && isChartTemplateFile(hdTpl), hdTpl);
     fs.rmSync(hdRoot, { recursive: true, force: true });
 }
 
@@ -1094,6 +1113,30 @@ function httpQuery0(_index: unknown): Parameters<typeof import('../src/completio
         check('missing values file flagged', missing != null && missing.message.includes('Values file does not exist'), diagnostics.map(d => d.message).join('; '));
         check('existing file passes', !diagnostics.some(d => d.message.includes('values.yaml:')), diagnostics.map(d => d.message).join('; '));
         check('templated and glob paths skipped', diagnostics.length === 1, diagnostics.map(d => d.message).join('; '));
+
+        // missingFileHandler: only Error keeps the warning (helmfile semantics).
+        const flagged = (lines: string[], environment = 'default'): number => {
+            const body = lines.join('\n');
+            const doc = { uri: vscode.Uri.file(path.join(dir, 'helmfile.yaml')), text: body, tree: parseTree(body) };
+            const found: vscode.Diagnostic[] = [];
+            missingFileDiagnostics(doc, environment, found);
+            return found.length;
+        };
+        eq(flagged(['missingFileHandler: Warn', 'values:', '  - nope.yaml']), 0, 'top-level Warn silences missing values files');
+        eq(flagged(['missingFileHandler: Info', 'values:', '  - nope.yaml']), 0, 'top-level Info silences missing values files');
+        eq(flagged(['missingFileHandler: Error', 'values:', '  - nope.yaml']), 1, 'top-level Error keeps the warning');
+        eq(flagged(['missingFileHandler: Warn', 'releases:', '  - name: app', '    missingFileHandler: Error', '    values:', '      - nope.yaml']), 1, 'release-level Error overrides the top-level handler');
+        eq(flagged(['releases:', '  - name: app', '    missingFileHandler: Warn', '    values:', '      - nope.yaml', '  - name: other', '    values:', '      - nope.yaml']), 1, 'release-level handler applies to that release only');
+        eq(flagged(['environments:', '  staging:', '    missingFileHandler: Warn', '    values:', '      - nope.yaml']), 0, 'environment-level handler silences its entries');
+        // `secrets:` entries may name files or non-file references for the secrets backend.
+        eq(flagged(['secrets:', '  - vault://secret/app#token', '  - secrets.yaml']), 1, 'only file-like secrets entries are checked');
+        check('secrets check names the missing file', (() => {
+            const body = ['secrets:', '  - secrets.yaml'].join('\n');
+            const doc = { uri: vscode.Uri.file(path.join(dir, 'helmfile.yaml')), text: body, tree: parseTree(body) };
+            const found: vscode.Diagnostic[] = [];
+            missingFileDiagnostics(doc, 'default', found);
+            return found.length === 1 && found[0].message === 'Values file does not exist: secrets.yaml';
+        })(), 'secrets.yaml');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -2062,9 +2105,9 @@ function httpQuery0(_index: unknown): Parameters<typeof import('../src/completio
     let treeStamp = Date.now();
     const nextTreeStamp = () => ++treeStamp;
 
-    const subRoots = chartTreeRoots(sub);
+    const subRoots = chartTreeRoots(sub).map(root => root.dir);
     check('subchart sees itself and the parent chart', subRoots[0] === sub && subRoots.includes(parent), JSON.stringify(subRoots));
-    check('parent chart sees its subchart', chartTreeRoots(parent).includes(sub), JSON.stringify(chartTreeRoots(parent)));
+    check('parent chart sees its subchart', chartTreeRoots(parent).some(root => root.dir === sub), JSON.stringify(chartTreeRoots(parent).map(root => root.dir)));
     const subCmText = fs.readFileSync(subCm, 'utf8');
     const subContext = contextFor(subCm, nextTreeStamp())!;
     const treeDefineNames = chartTreeDefinesFor(subContext, nextTreeStamp()).map(d => d.name);
@@ -2208,7 +2251,7 @@ function httpQuery0(_index: unknown): Parameters<typeof import('../src/completio
 
 // Route B engine extraction: engines are editor-neutral and callable without vscode.
 {
-    for (const engine of ['language.ts', 'valuePath.ts', 'hoverEngine.ts', 'completionEngine.ts', 'functionCatalog.ts', 'inspectionEngine.ts', 'referenceEngine.ts', 'codeActionEngine.ts', 'signatureEngine.ts', 'selectionEngine.ts', 'foldingEngine.ts', 'symbolEngine.ts', 'inlayEngine.ts', 'lensEngine.ts', 'contextualCompletion.ts', 'lintEngine.ts']) {
+    for (const engine of ['language.ts', 'valuePath.ts', 'hoverEngine.ts', 'completionEngine.ts', 'functionCatalog.ts', 'inspectionEngine.ts', 'referenceEngine.ts', 'codeActionEngine.ts', 'signatureEngine.ts', 'selectionEngine.ts', 'foldingEngine.ts', 'symbolEngine.ts', 'inlayEngine.ts', 'lensEngine.ts', 'contextualCompletion.ts', 'lintEngine.ts', 'chartArchive.ts', 'chartArchivePath.ts']) {
         const source = fs.readFileSync(path.join(__dirname, '..', 'src', engine), 'utf8');
         check(`engine ${engine} stays editor-neutral`, !/from 'vscode'/.test(source), 'imports vscode');
     }
@@ -2298,6 +2341,82 @@ function httpQuery0(_index: unknown): Parameters<typeof import('../src/completio
     check('state lenses include lint per release', lintLenses.filter(l => l.command === 'helmfile.lintRelease').length === lintLenses.filter(l => l.command === 'helmfile.templateRelease').length, JSON.stringify(lintLenses.map(l => l.command)));
     eq(chartLenses('app').map(l => l.command).join(','), 'helmfile.lintChart,helmfile.renderChartTemplate', 'chart lens order');
     check('lint chart lens is editor-neutral', chartLenses('app')[0]?.title.includes('helm lint app') === true, chartLenses('app')[0]?.title);
+}
+
+// Packaged subcharts (charts/<name>-<version>.tgz) are read in-memory: their
+// templates join the chart tree, their values back .Subcharts.<name>.Values.
+{
+    const { openChartArchive, archiveChartName } = require('../src/chartArchive') as typeof import('../src/chartArchive');
+    const { archiveEntryLabel, isArchiveEntry } = require('../src/chartArchivePath') as typeof import('../src/chartArchivePath');
+    const defines = require('../src/chartDefines') as typeof import('../src/chartDefines');
+    const { chartModelFor, subchartModel } = require('../src/chartModel') as typeof import('../src/chartModel');
+    const contexts = require('../src/chartContext') as typeof import('../src/chartContext');
+    const { bumpContentVersion } = require('../src/values');
+
+    eq(archiveChartName('sidecar-0.1.0.tgz'), 'sidecar', 'archive name strips the version');
+    eq(archiveChartName('prometheus-pushgateway-1.2.3.tgz'), 'prometheus-pushgateway', 'dashed chart names keep their prefix');
+    eq(archiveChartName('plain.tgz'), null, 'archive without a version suffix has no chart name');
+    eq(isArchiveEntry('/x/charts/sidecar-0.1.0.tgz::templates/_helpers.tpl'), true, 'archive entry paths are recognized');
+    eq(archiveEntryLabel('/x/charts/sidecar-0.1.0.tgz::templates/_helpers.tpl'), 'sidecar-0.1.0.tgz › templates/_helpers.tpl', 'archive entry label');
+
+    // A parent chart whose ONLY copy of `sidecar` is the packaged archive.
+    const packedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'packed-chart-'));
+    const sidecarSrc = fs.mkdtempSync(path.join(os.tmpdir(), 'packed-src-'));
+    fs.writeFileSync(path.join(sidecarSrc, 'Chart.yaml'), 'apiVersion: v2\nname: sidecar\nversion: 0.1.0\n');
+    fs.writeFileSync(path.join(sidecarSrc, 'values.yaml'), 'port: 9090\n');
+    fs.mkdirSync(path.join(sidecarSrc, 'templates'));
+    fs.writeFileSync(path.join(sidecarSrc, 'templates', '_helpers.tpl'), '{{- define "sidecar.packed" -}}packed-helper{{- end -}}\n');
+    fs.writeFileSync(path.join(sidecarSrc, 'templates', 'cm.yaml'), 'note: {{ include "sidecar.packed" . }}\n');
+    const tarball = path.join(packedRoot, 'sidecar-0.1.0.tgz');
+    execFileSync('tar', ['-czf', tarball, '-C', sidecarSrc, '.'], { stdio: 'ignore' });
+    fs.mkdirSync(path.join(packedRoot, 'charts'));
+    fs.renameSync(tarball, path.join(packedRoot, 'charts', 'sidecar-0.1.0.tgz'));
+    fs.writeFileSync(path.join(packedRoot, 'Chart.yaml'), 'apiVersion: v2\nname: packed\nversion: 0.1.0\n');
+    fs.writeFileSync(path.join(packedRoot, 'values.yaml'), 'sidecar:\n  port: 9091\n');
+    fs.mkdirSync(path.join(packedRoot, 'templates'));
+    const parentTemplate = path.join(packedRoot, 'templates', 'deployment.yaml');
+    fs.writeFileSync(parentTemplate, 'note: {{ include "sidecar.packed" . }}\n');
+
+    const archive = openChartArchive(path.join(packedRoot, 'charts', 'sidecar-0.1.0.tgz'));
+    check('archive lists the packaged entries', archive != null && ['Chart.yaml', 'values.yaml', 'templates/_helpers.tpl', 'templates/cm.yaml'].every(entry => archive.entries.includes(entry)), JSON.stringify(archive?.entries));
+    eq(archive?.read('values.yaml') ?? null, 'port: 9090\n', 'archive reads an entry');
+    eq(archive != null && archive.read('missing.yaml') === null, true, 'archive missing entry is null');
+    eq(openChartArchive(path.join(packedRoot, 'values.yaml')), null, 'non-archive file is rejected');
+
+    const roots = defines.chartTreeRoots(packedRoot);
+    check('chart tree includes the packaged subchart', roots.some(root => root.archive !== null && root.dir.endsWith('sidecar-0.1.0.tgz')), JSON.stringify(roots.map(root => root.dir)));
+    const context = contexts.chartTemplateContextFor(parentTemplate, 1) as { root: string; subcharts: readonly string[] };
+    check('context names the packaged subchart without its version', context != null && context.subcharts.includes('sidecar'), JSON.stringify(context?.subcharts));
+    const treeDefines = defines.chartTreeDefinesFor(context, 1, { file: parentTemplate, text: 'note: {{ include "sidecar.packed" . }}\n' });
+    check('defines of the packaged subchart join the chart tree', treeDefines.some(define => define.name === 'sidecar.packed' && isArchiveEntry(define.file)), JSON.stringify(treeDefines.map(define => define.name)));
+    const refs = require('../src/referenceEngine') as typeof import('../src/referenceEngine');
+    const parentText = 'note: {{ include "sidecar.packed" . }}\n';
+    const dep: Pick<refs.ReferenceDeps, 'read'> = { read: file => (file === parentTemplate ? parentText : undefined) };
+    const packedDefinition = refs.chartTemplateDefinitionAt(parentTemplate, parentText, parentText.indexOf('sidecar.packed'), context as unknown as import('../src/chartContext').ChartTemplateContext, 'default');
+    eq(packedDefinition, null, 'a packaged define is not offered as a definition target');
+    const spans = refs.chartTemplateReferenceSpans(parentTemplate, parentText, parentText.indexOf('sidecar.packed'), context as unknown as import('../src/chartContext').ChartTemplateContext, dep);
+    check('references list the packaged declare and call sites', spans.length === 3 && spans.every(span => !span.file.includes('cm.yaml') || span.file.includes('.tgz::')), JSON.stringify(spans)); // parent template + packaged _helpers.tpl + packaged cm.yaml
+
+    const { computeActionCompletions } = require('../src/completionEngine') as typeof import('../src/completionEngine');
+    const includeItems = computeActionCompletions(parentTemplate, '{{ include "sidecar.', 20, 'default', { envVars: () => [], stateModel: () => null });
+    check('include completion offers the packaged define', includeItems.some(c => c.label === 'sidecar.packed'), JSON.stringify(includeItems.map(c => c.label)));
+    const subItems = computeActionCompletions(parentTemplate, '{{ .Subcharts.sidecar.Values.', 31, 'default', { envVars: () => [], stateModel: () => null });
+    check('packaged subchart values complete', subItems.some(c => c.label === 'port'), JSON.stringify(subItems.map(c => c.label)));
+    const model = subchartModel(context as unknown as import('../src/chartContext').ChartTemplateContext, 'sidecar', 1, 'default');
+    check('parent chart defaults override the packaged subchart values', model?.valueAt(['port'])?.preview === '9091', JSON.stringify(model?.valueAt(['port'])));
+    eq(model?.valueAt(['missing']) ?? null, null, 'packaged subchart missing key');
+
+    const { computeHover } = require('../src/hoverEngine') as typeof import('../src/hoverEngine');
+    const packedHover = computeHover(parentTemplate, 'note: {{ include "sidecar.packed" . }}\n', 'note: {{ include "'.length + 7, 'default', { allDefinitions: () => [], evaluate: () => null });
+    check('hover names the packaged declare file', packedHover != null && packedHover.markdown.includes('sidecar-0.1.0.tgz › templates/_helpers.tpl'), packedHover?.markdown.slice(0, 120) ?? 'null');
+
+    const { HelmfileDiagnostics } = require('../src/inspection') as typeof import('../src/inspection');
+    const capturedPacked: unknown[] = [];
+    const diagPacked = new HelmfileDiagnostics();
+    (diagPacked as unknown as { collection: { set: (uri: unknown, items: unknown[]) => void } }).collection = { set: (_uri: unknown, items: unknown[]) => { capturedPacked.length = 0; capturedPacked.push(...items); }, delete: () => undefined };
+    diagPacked.analyze({ uri: vscode.Uri.file(parentTemplate), languageId: 'helmfile', getText: () => fs.readFileSync(parentTemplate, 'utf8'), positionAt: () => new vscode.Position(0, 0) });
+    check('include of a packaged define is not reported missing', capturedPacked.length === 0, JSON.stringify(capturedPacked.map(d => (d as { message: string }).message)));
+    void bumpContentVersion;
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`);

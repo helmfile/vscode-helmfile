@@ -11,6 +11,7 @@ import { allFunctions, functionMarkdown } from './functionCatalog';
 import { chartTemplateContextFor, chartTemplateDetected, chartFileOf, CHART_BUILTIN_SUFFIX, CHART_BUILTINS, CHART_ROOT_PATHS, type ChartTemplateContext } from './chartContext';
 import { chartModelFor, iterationBaseModel, subchartModel, type ChartKey } from './chartModel';
 import { chartTreeDefinesFor } from './chartDefines';
+import { archiveEntryLabel } from './chartArchivePath';
 import { enclosingIteration, variableBindings } from './chartIteration';
 import { snippetsFor } from './templateSnippets';
 import { childKeys, contentStamp, type ValuesDefinition, type ValuesModel } from './values';
@@ -281,7 +282,7 @@ function defineNameCompletions(file: string, text: string, offset: number, conte
         items.push({
             label: define.name,
             kind: 'reference',
-            detail: `define · ${path.basename(define.file)}`,
+            detail: `define · ${archiveEntryLabel(define.file) ?? path.basename(define.file)}`,
             documentation: '```go-template\n' + (define.body || '(empty)') + '\n```',
             replace: { start: offset - match[1].length, end: offset },
         });

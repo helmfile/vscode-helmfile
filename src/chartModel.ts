@@ -10,7 +10,8 @@ import * as path from 'node:path';
 import { mappingGet, parseTree, scalarPathText, walkAll, type YMapping, type YNode, type YPair, type YSequence, type YTree } from './yamlTree';
 import { readSource, resolveValueFiles, stateFor, type SourceFile } from './values';
 import { fileUri } from './language';
-import type { ChartTemplateContext } from './chartContext';
+import { CHART_MARKERS, type ChartTemplateContext } from './chartContext';
+import { archiveChartName, openChartArchive, type ChartArchive } from './chartArchive';
 
 export interface ChartKey {
     readonly key: string;
@@ -102,18 +103,44 @@ interface ParentOverlay {
 }
 
 /**
- * Model of a dependency chart under `<parent>/charts/<name>`: the
- * subchart's own defaults, any helmfile release pointing straight at the
- * dependency, then — as in Helm — the parent's effective `<name>` subtree
- * (parent chart defaults + the parent release's helmfile overlay).
+ * Model of a dependency chart under `<parent>/charts/<name>` — unpacked or
+ * packaged as `<name>-<version>.tgz`: the subchart's own defaults, any
+ * helmfile release pointing straight at the dependency, then — as in Helm —
+ * the parent's effective `<name>` subtree (parent chart defaults + the parent
+ * release's helmfile overlay).
  */
 export function subchartModel(parent: ChartTemplateContext, name: string, stamp: number, environment = 'default'): ChartModel | null {
-    const root = path.join(parent.root, 'charts', name);
-    if (!fs.existsSync(path.join(root, 'Chart.yaml')) && !fs.existsSync(path.join(root, 'Chart.yml'))) return null;
-    const memoKey = `sub:${root}`;
+    const unpacked = path.join(parent.root, 'charts', name);
+    if (fs.existsSync(path.join(unpacked, 'Chart.yaml')) || fs.existsSync(path.join(unpacked, 'Chart.yml'))) {
+        return packedOrUnpackedModel({ root: unpacked, name, valuesTree: readYamlTree(path.join(unpacked, 'values.yaml')), subcharts: [] }, stamp, environment, parent, name, `sub:${unpacked}`);
+    }
+    const archive = packedSubchart(parent.root, name);
+    if (!archive) return null;
+    const memoKey = `sub:${archive.file}`;
+    const context: ChartTemplateContext = { root: archive.file, name, valuesTree: parseTree(archive.read('values.yaml') ?? ''), subcharts: [] };
+    const model = packedOrUnpackedModel(context, stamp, environment, parent, name, memoKey);
+    return model ? { ...model, files: archive.entries.filter(entry => !entry.startsWith('templates/') && !entry.startsWith('charts/') && !entry.includes('/.')) } : null;
+}
+
+/** The packaged `charts/<name>-<version>.tgz` of `root`, if any. */
+function packedSubchart(root: string, name: string): ChartArchive | null {
+    let entries: string[];
+    try {
+        entries = fs.readdirSync(path.join(root, 'charts'));
+    } catch {
+        return null;
+    }
+    for (const entry of entries) {
+        if (!entry.endsWith('.tgz') || archiveChartName(entry) !== name) continue;
+        const archive = openChartArchive(path.join(root, 'charts', entry));
+        if (archive && CHART_MARKERS.some(marker => archive.entries.includes(marker))) return archive;
+    }
+    return null;
+}
+
+function packedOrUnpackedModel(context: ChartTemplateContext, stamp: number, environment: string, parent: ChartTemplateContext, name: string, memoKey: string): ChartModel | null {
     let entry = memos.get(memoKey);
     if (!entry || entry.stamp !== stamp || entry.env !== environment) {
-        const context: ChartTemplateContext = { root, name, valuesTree: readYamlTree(path.join(root, 'values.yaml')), subcharts: [] };
         const from = mergedValues(parent, environment);
         entry = { stamp, env: environment, value: buildModel(context, environment, { key: name, values: from.values, sources: from.sources, locations: from.locations }) };
         if (memos.size >= MEMO_LIMIT) memos.delete(memos.keys().next().value as string); // evict oldest

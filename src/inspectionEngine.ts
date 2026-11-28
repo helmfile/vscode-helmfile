@@ -14,7 +14,7 @@ import type { ChartTemplateContext } from './chartContext';
 import { chartDefinesFor, chartTreeCallsFor, chartTreeDefinesFor } from './chartDefines';
 import { conditionalSpans, variableScopeIssues } from './chartIteration';
 import { chartModelFor } from './chartModel';
-import { mappingGet, parseTree, rootMappings, scalarPathText, walkAll, ancestors, type YMapping, type YPair, type YScalar, type YTree } from './yamlTree';
+import { mappingGet, parseTree, rootMappings, scalarPathText, walkAll, ancestors, type TreeNode, type YMapping, type YPair, type YScalar, type YTree } from './yamlTree';
 import { contentStamp } from './values';
 import { positionAt } from './language';
 import { downloadable, namedMap, isChartField, type RepositoryModel } from './repositories';
@@ -501,28 +501,61 @@ function checkFileScalar(doc: StateDoc, environment: string, scalar: YScalar, di
     const owner = sequence && sequence.kind === 'sequence' ? sequence.parent : null;
     if (!owner || owner.kind !== 'pair') return;
     const pair = owner as YPair;
-    const a = ancestors(pair);
+    // Key path of the LIST pair itself (`releases` → `values`), so nested lists are covered too.
+    const a = [...ancestors(pair), pair.key];
     const ownerOk =
         (pair.key === 'values' || pair.key === 'secrets' || pair.key === 'bases' || pair.key === 'helmfiles') &&
-        (a.length === 0 || (a.length === 2 && (a[0] === 'releases' || a[0] === 'templates' || a[0] === 'environments')));
+        (a.length === 1 || (a.length === 2 && (a[0] === 'releases' || a[0] === 'templates' || a[0] === 'environments')));
     if (!ownerOk) return;
-    pushIfMissing(doc, environment, scalar, pair.key === 'helmfiles' ? 'Helmfile state' : 'Values', diagnostics);
+    // `secrets:` entries are files like values entries, but may also be
+    // non-file references helmfile hands to the secrets plugin (vault://…).
+    if (pair.key === 'secrets' && !isFileLikeSecret(scalar)) return;
+    pushIfMissing(doc, environment, scalar, pair.key === 'helmfiles' ? 'Helmfile state' : 'Values', diagnostics, pair);
+}
+
+/** `secrets:` entries that name a file; anything with a URI scheme or template
+ * action is resolved by helmfile's secrets backend, not by this check. */
+function isFileLikeSecret(scalar: YScalar): boolean {
+    const raw = scalarPathText(scalar) ?? '';
+    return !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(raw);
 }
 
 function checkFilePair(doc: StateDoc, environment: string, pair: YPair, diagnostics: EngineDiagnostic[]): void {
     // `helmfiles:` entries of mapping form carry the path in a `path:` pair.
     if (pair.key !== 'path' || !pair.value || pair.value.kind !== 'scalar') return;
     if (ancestors(pair).join('\u001f') !== 'helmfiles') return;
-    pushIfMissing(doc, environment, pair.value as YScalar, 'Helmfile state', diagnostics);
+    pushIfMissing(doc, environment, pair.value as YScalar, 'Helmfile state', diagnostics, pair);
 }
 
-function pushIfMissing(doc: StateDoc, environment: string, scalar: YScalar, label: string, diagnostics: EngineDiagnostic[]): void {
+/**
+ * The `missingFileHandler` in force for an entry: the one declared on the
+ * owning release/environment/template item (the mapping that holds the
+ * `values:`/`helmfiles:` pair), else the top-level one. Helmfile treats
+ * every value but Error as do-not-fail, so only Error keeps the warning.
+ */
+function missingFileHandlerOf(doc: StateDoc, owner: YPair): 'error' | 'lenient' {
+    const declared = (node: TreeNode | null): string | null => {
+        const pair = node && node.kind === 'mapping' ? mappingGet(node, 'missingFileHandler') : null;
+        const value = pair?.value ?? null;
+        return value && value.kind === 'scalar' ? scalarPathText(value) : null;
+    };
+    const local = declared(owner.parent);
+    if (local) return /^error$/i.test(local) ? 'error' : 'lenient';
+    for (const document of doc.tree.docs) {
+        const top = declared(document.root);
+        if (top) return /^error$/i.test(top) ? 'error' : 'lenient';
+    }
+    return 'error';
+}
+
+function pushIfMissing(doc: StateDoc, environment: string, scalar: YScalar, label: string, diagnostics: EngineDiagnostic[], owner: YPair): void {
     let raw = scalarPathText(scalar);
     if (!raw || raw.includes('{{') || raw.includes('://') || raw.includes('*') || raw.includes('?') || raw.includes('[')) return;
     raw = raw.replace(ENV_NAME, environment);
     if (raw.includes('{{')) return;
     const base = raw.startsWith('/') ? raw : path.join(path.dirname(doc.file), raw);
     if (fs.existsSync(base)) return;
+    if (missingFileHandlerOf(doc, owner) === 'lenient') return;
     diagnostics.push(diagnosticAt(doc, scalar.start, scalar.end, `${label} file does not exist: ${raw}`, 'warning', undefined, { kind: 'missingFile', file: base }));
 }
 
