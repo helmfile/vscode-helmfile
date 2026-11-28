@@ -4,7 +4,7 @@
  * into vscode Location/Range/WorkspaceEdit objects.
  */
 import { TemplateScanner } from './templateScanner';
-import { chartCallsFor, chartDefinesFor, templateCallAt } from './chartDefines';
+import { chartTreeCallsFor, chartTreeDefinesFor, templateCallAt } from './chartDefines';
 import { chartModelFor } from './chartModel';
 import type { ChartTemplateContext } from './chartContext';
 import { matchAll } from './language';
@@ -79,7 +79,7 @@ const FILE_FUNCTION = /\b(?:readFile|isFile|isDir)\s*\(\s*(?:"([^"\\]|\\.)*"|'([
 export function chartTemplateDefinitionAt(file: string, text: string, offset: number, context: ChartTemplateContext, environment: string): EngineLocation | null {
     const call = templateCallAt(text, offset);
     if (call) {
-        const define = chartDefinesFor(context, contentStamp(), { file, text })
+        const define = chartTreeDefinesFor(context, contentStamp(), { file, text })
             .find(candidate => candidate.name === call.name);
         return define ? { file: define.file, start: define.start, end: define.start } : null;
     }
@@ -220,15 +220,15 @@ export function chartTemplateReferenceSpans(currentFile: string, text: string, o
     const stamp = contentStamp();
     const current = { file: currentFile, text };
     const target = templateCallAt(text, offset)?.name
-        ?? declarationNameAt(chartDefinesFor(context, stamp, current), currentFile, text, offset)?.name;
+        ?? declarationNameAt(chartTreeDefinesFor(context, stamp, current), currentFile, text, offset)?.name;
     if (!target) return [];
     const locations: EngineLocation[] = [];
-    for (const define of chartDefinesFor(context, stamp, current)) {
+    for (const define of chartTreeDefinesFor(context, stamp, current)) {
         if (define.name === target && deps.read(define.file) !== undefined) {
             locations.push({ file: define.file, start: define.start, end: define.start });
         }
     }
-    for (const call of chartCallsFor(context, stamp, current)) {
+    for (const call of chartTreeCallsFor(context, stamp, current)) {
         if (call.name === target && deps.read(call.file) !== undefined) {
             locations.push({ file: call.file, start: call.start, end: call.start });
         }
@@ -349,7 +349,7 @@ function chartPairs(text: string): { chart: string; value: { start: number; end:
 export function chartTemplateRenameSpan(currentFile: string, text: string, offset: number, context: ChartTemplateContext): { start: number; end: number } | null {
     const call = templateCallAt(text, offset);
     if (call) return { start: call.start, end: call.end };
-    const declaration = declarationNameAt(chartDefinesFor(context, contentStamp(), { file: currentFile, text }), currentFile, text, offset);
+    const declaration = declarationNameAt(chartTreeDefinesFor(context, contentStamp(), { file: currentFile, text }), currentFile, text, offset);
     return declaration ? { start: declaration.start, end: declaration.end } : null;
 }
 
@@ -363,17 +363,17 @@ export function chartTemplateRenameEdits(currentFile: string, text: string, offs
     const stamp = contentStamp();
     const current = { file: currentFile, text };
     const target = templateCallAt(text, offset)?.name
-        ?? declarationNameAt(chartDefinesFor(context, stamp, current), currentFile, text, offset)?.name;
+        ?? declarationNameAt(chartTreeDefinesFor(context, stamp, current), currentFile, text, offset)?.name;
     if (!target) return null;
     const edits: EngineTextEdit[] = [];
-    for (const define of chartDefinesFor(context, stamp, current)) {
+    for (const define of chartTreeDefinesFor(context, stamp, current)) {
         if (define.name !== target) continue;
         const body = deps.read(define.file);
         if (body === undefined) continue;
         const span = defineLiteralSpan(define, body);
         if (span) edits.push({ file: define.file, start: span.start, end: span.end, newText: name });
     }
-    for (const call of chartCallsFor(context, stamp, current)) {
+    for (const call of chartTreeCallsFor(context, stamp, current)) {
         if (call.name !== target) continue;
         if (deps.read(call.file) === undefined) continue;
         edits.push({ file: call.file, start: call.start, end: call.end, newText: name });

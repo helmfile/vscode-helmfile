@@ -211,8 +211,10 @@ Host),自带 `examples/` 下的示例状态文件。
   直接补全元素键。迭代变量同样支持:单独的 `$` 补全外层块声明的变量名(`$i`、
   `$v`),`$v.` 补全元素键;悬停 `$v` / `$v.field` 展示绑定指向的内容(集合预览、
   解析后的值,或元素各异的字段键列表),内层绑定优先,遵循 Go 模板作用域。
-- `include "…"` / `template "…"` 跨 `templates/` 全部文件补全命名模板
-  (`define`)名;调用了不存在的命名模板会给出警告,并提供 **Create define**
+- `include "…"` / `template "…"` 跨 `templates/` 全部文件及**整个 chart 树**补全
+  命名模板 (`define`)名 —— Helm 中父 chart 与子 chart 共享同一模板集,
+  定义在父 chart 的 helper 在子 chart 里同样可解析;调用了树内任何位置都
+  不存在的命名模板会给出警告,并提供 **Create define**
   快速修复 —— 在 `_helpers.tpl` 末尾追加骨架(文件不存在时一并创建)。
 - 行内值提示(Inlay Hints)直接在 `.Values` 引用后显示生效值,悬停可见值的
   来源(chart `values.yaml`、覆盖文件或 `set:` 条目);用

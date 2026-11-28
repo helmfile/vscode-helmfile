@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { TemplateScanner, fillMaskedTemplateKeys, type TemplateAction } from './templateScanner';
 import type { ChartTemplateContext } from './chartContext';
-import { chartCallsFor, chartDefinesFor } from './chartDefines';
+import { chartDefinesFor, chartTreeCallsFor, chartTreeDefinesFor } from './chartDefines';
 import { conditionalSpans, variableScopeIssues } from './chartIteration';
 import { chartModelFor } from './chartModel';
 import { mappingGet, parseTree, rootMappings, scalarPathText, walkAll, ancestors, type YMapping, type YPair, type YScalar, type YTree } from './yamlTree';
@@ -532,7 +532,7 @@ const INCLUDE_NAME = /\b(?:include|template)\s+"((?:[^"\\]|\\.)*)"/g;
 
 /** Warn about `include "x"` / `template "x"` calls with no matching `define`. */
 function missingDefineDiagnostics(file: string, text: string, context: ChartTemplateContext, diagnostics: EngineDiagnostic[]): void {
-    const defines = new Set(chartDefinesFor(context, contentStamp(), { file, text }).map(define => define.name));
+    const defines = new Set(chartTreeDefinesFor(context, contentStamp(), { file, text }).map(define => define.name));
     const warned = new Set<string>();
     for (const action of TemplateScanner.scan(text)) {
         if (!action.closed) continue; // still being typed
@@ -544,7 +544,7 @@ function missingDefineDiagnostics(file: string, text: string, context: ChartTemp
             warned.add(name);
             const literalStart = action.bodyStart + (match.index ?? 0) + match[0].indexOf('"');
             diagnostics.push(
-                diagnostic(text, literalStart, literalStart + name.length + 2, `Named template "${name}" is not defined in this chart`, 'warning', undefined,
+                diagnostic(text, literalStart, literalStart + name.length + 2, `Named template "${name}" is not defined in this chart tree`, 'warning', undefined,
                     { kind: 'missingDefine', name, helpers: path.join(context.root, 'templates', '_helpers.tpl') }),
             );
         }
@@ -749,7 +749,7 @@ export function unusedDefineDiagnostics(file: string, text: string, context: Cha
     if (isLibraryChart(context.root)) return;
     const current = { file, text };
     const stamp = contentStamp();
-    const used = new Set(chartCallsFor(context, stamp, current).map(call => call.name));
+    const used = new Set(chartTreeCallsFor(context, stamp, current).map(call => call.name));
     const warned = new Set<string>();
     for (const define of chartDefinesFor(context, stamp, current)) {
         if (define.file !== file || used.has(define.name) || warned.has(define.name)) continue;
@@ -759,7 +759,7 @@ export function unusedDefineDiagnostics(file: string, text: string, context: Cha
         if (literal < 0) continue;
         const start = define.start + literal + 1;
         diagnostics.push(
-            diagnostic(text, start, start + define.name.length, `Define "${define.name}" is never used in this chart`, 'information', undefined,
+            diagnostic(text, start, start + define.name.length, `Define "${define.name}" is never used in this chart tree`, 'information', undefined,
                 { kind: 'unusedDefine', name: define.name, start: define.start, end: define.end }),
         );
     }

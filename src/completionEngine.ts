@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { allFunctions, functionMarkdown } from './functionCatalog';
 import { chartTemplateContextFor, chartTemplateDetected, chartFileOf, CHART_BUILTIN_SUFFIX, CHART_BUILTINS, CHART_ROOT_PATHS, type ChartTemplateContext } from './chartContext';
 import { chartModelFor, iterationBaseModel, subchartModel, type ChartKey } from './chartModel';
-import { chartDefinesFor } from './chartDefines';
+import { chartTreeDefinesFor } from './chartDefines';
 import { enclosingIteration, variableBindings } from './chartIteration';
 import { snippetsFor } from './templateSnippets';
 import { childKeys, contentStamp, type ValuesDefinition, type ValuesModel } from './values';
@@ -272,7 +272,7 @@ function defineNameCompletions(file: string, text: string, offset: number, conte
     const head = text.slice(Math.max(0, offset - 500), offset);
     const match = /\b(?:include|template)\s*"([^"\r\n]*)$/.exec(head);
     if (!match) return null;
-    const defines = chartDefinesFor(context, contentStamp(), { file, text });
+    const defines = chartTreeDefinesFor(context, contentStamp(), { file, text });
     const seen = new Set<string>();
     const items: Completion[] = [];
     for (const define of defines) {

@@ -10,7 +10,7 @@ import { TemplateScanner } from './templateScanner';
 import { Markdown, matchAll, type HoverDoc } from './language';
 import { chartBuiltinOf, chartFileOf, chartTemplateContextFor, chartTemplateDetected, CHART_BUILTIN_TOKEN, CHART_ROOT_PATHS, type ChartTemplateContext } from './chartContext';
 import { chartModelFor, iterationBaseModel, subchartModel } from './chartModel';
-import { chartDefinesFor, templateCallAt } from './chartDefines';
+import { chartTreeDefinesFor, templateCallAt } from './chartDefines';
 import { enclosingIteration, variableBindings } from './chartIteration';
 import { findFunction, functionMarkdown } from './functionCatalog';
 import { ancestors, pairKeyAt, parseTree } from './yamlTree';
@@ -265,7 +265,7 @@ function chartTemplateHover(text: string, offset: number, context: ChartTemplate
 function chartDefineHover(file: string, text: string, offset: number, context: ChartTemplateContext): HoverDoc | null {
     const call = templateCallAt(text, offset);
     if (!call) return null;
-    const define = chartDefinesFor(context, contentStamp(), { file, text }).find(candidate => candidate.name === call.name);
+    const define = chartTreeDefinesFor(context, contentStamp(), { file, text }).find(candidate => candidate.name === call.name);
     if (!define) return null;
     const content = new Markdown();
     content.appendMarkdown(`**${define.name}** — named template\n\nDeclared in \`${path.basename(define.file)}\`.`);
