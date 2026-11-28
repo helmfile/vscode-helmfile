@@ -25,6 +25,11 @@ async function main(): Promise<void> {
     // 0. Language assignment: the file must be claimed by our 'helmfile' language.
     check('languageId=helmfile', doc.languageId === 'helmfile', `got '${doc.languageId}'`);
 
+    // 0b. Release lenses include the non-mutating lint action next to template.
+    const stateLenses = (await vscode.commands.executeCommand('vscode.executeCodeLensProvider', file)) as vscode.CodeLens[];
+    const stateLensCommands = (stateLenses ?? []).map(l => l.command?.command);
+    check('state lenses include lint per release', stateLensCommands.filter(c => c === 'helmfile.lintRelease').length > 0 && stateLensCommands.filter(c => c === 'helmfile.lintRelease').length === stateLensCommands.filter(c => c === 'helmfile.templateRelease').length, JSON.stringify(stateLensCommands));
+
     // 1. Extension activated.
     const ext = vscode.extensions.getExtension('helmfile.vscode-helmfile');
     if (ext && !ext.isActive) {
@@ -275,6 +280,7 @@ async function main(): Promise<void> {
 
         const chartLenses = (await vscode.commands.executeCommand('vscode.executeCodeLensProvider', chartUri)) as vscode.CodeLens[];
         check('render chart template lens', (chartLenses ?? []).some(l => l.command?.command === 'helmfile.renderChartTemplate'), `lenses=${JSON.stringify(chartLenses?.map(l => l.command?.command))}`);
+        check('lint chart lens precedes render', chartLenses?.[0]?.command?.command === 'helmfile.lintChart' && chartLenses?.[1]?.command?.command === 'helmfile.renderChartTemplate', `lenses=${JSON.stringify(chartLenses?.map(l => l.command?.command))}`);
 
         const brokenUri = vscode.Uri.file(path.join(chartWs, 'charts', 'demo', 'templates', 'broken.yaml'));
         fs2.writeFileSync(brokenUri.fsPath, 'note: {{ include "demo.missing" . }}\n');

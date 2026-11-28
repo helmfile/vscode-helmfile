@@ -17,8 +17,8 @@ At a glance:
   switching
 - **Helm charts** — effective-values completion, `values.schema.json`
   checking, `$var` & `range` awareness, `include`/`define` navigation,
-  `helm template` lens
-- **Operations** — per-release `template` / `diff` / `apply` / `destroy`
+  `helm lint` / `helm template` lenses
+- **Operations** — per-release `lint` / `template` / `diff` / `apply` / `destroy`
   with diff review, all static, no cluster needed
 
 Originally ported from the
@@ -177,9 +177,9 @@ yaml.gotmpl,yml.gotmpl}` (sorted). Layouts the CLI would refuse to run
 
 ### Run
 
-- Code lens on each release name: **Template / Diff / Apply / Destroy**.
-- Editor context menu → *Helmfile Release Actions*; **Helmfile: Diff All
-  Releases…** diffs the whole state.
+- Code lens on each release name: **Lint / Template / Diff / Apply / Destroy**.
+- Editor context menu → *Helmfile Release Actions*; **Helmfile: Lint All
+  Releases…** / **Helmfile: Diff All Releases…** run against the whole state.
 - Dialog with environment picker, release/namespace inputs and a command
   preview; protected environments (regex, default `prod.*`) require
   explicit confirmation.
@@ -189,6 +189,13 @@ yaml.gotmpl,yml.gotmpl}` (sorted). Layouts the CLI would refuse to run
   changes* (blocked if the state file changed meanwhile).
 - **Diff** opens the native VSCode diff view per resource (added / modified
   / deleted).
+- **Lint** runs `helmfile lint` (`helm lint` per chart) for the selected
+  release or the whole state and publishes every finding to **Problems**
+  (source `helmfile-lint`): template errors land on the exact template
+  line with the Go template backtrace in the message, `[INFO]` lines such as
+  a missing icon are Information diagnostics. `helmfile lint` exits non-zero
+  when any chart fails — the findings are the report, the warning toast only
+  summarises (`2 errors, 0 warnings`).
 
 ### Validation
 
@@ -275,7 +282,9 @@ chart-aware assistance inside `<chart>/templates/` files
 - The outline of a chart template file shows its YAML structure (with
   template actions masked, so `{{ .Values.x }}` never breaks key names)
   followed by `define` declarations.
-- A **▶ Render Chart Template** code lens runs `helm template` on the
+- A **✓ Lint Chart** code lens runs `helm lint` on the chart and publishes the
+  findings to Problems (same mapping as **Lint** on a release); a
+  **▶ Render Chart Template** code lens runs `helm template` on the
   chart and shows the rendered manifests in a side-by-side editor.
 - Hover documents built-in variables, previews effective values (with
   the providing source and `values.schema.json` descriptions), shows the

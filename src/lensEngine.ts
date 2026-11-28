@@ -13,8 +13,10 @@ export const HELMFILE_SELECT_ENVIRONMENT = 'helmfile.selectEnvironment';
 export const HELMFILE_GOTO_TEMPLATE_PARENT = 'helmfile.gotoTemplateParent';
 export const HELMFILE_FIND_TEMPLATE_USAGES = 'helmfile.findTemplateUsages';
 export const HELMFILE_RENDER_CHART_TEMPLATE = 'helmfile.renderChartTemplate';
+export const HELMFILE_LINT_CHART = 'helmfile.lintChart';
 
 const RELEASE_OPERATIONS: readonly { command: string; icon: string; label: string; mutating: boolean }[] = [
+    { command: 'helmfile.lintRelease', icon: 'check', label: 'Lint', mutating: false },
     { command: 'helmfile.templateRelease', icon: 'preview', label: 'Template', mutating: false },
     { command: 'helmfile.diffRelease', icon: 'diff', label: 'Diff', mutating: false },
     { command: 'helmfile.applyRelease', icon: 'cloud-upload', label: 'Apply', mutating: true },
@@ -131,7 +133,22 @@ export function computeStateLenses(source: SourceFile, activeEnvironment: string
     return lenses;
 }
 
-/** The single render lens shown on chart template files. */
+/** The actions shown on chart template files: lint and render. */
+export function chartLenses(chartName: string): LensComputation[] {
+    return [
+        {
+            start: 0,
+            end: 0,
+            title: `$(check) Lint Chart (helm lint ${chartName})`,
+            command: HELMFILE_LINT_CHART,
+            args: [],
+            tooltip: 'Run helm lint on this chart and report the findings in Problems',
+        },
+        chartRenderLens(chartName),
+    ];
+}
+
+/** Render the chart owning this file with `helm template`. */
 export function chartRenderLens(chartName: string): LensComputation {
     return {
         start: 0,

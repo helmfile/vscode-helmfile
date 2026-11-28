@@ -12,7 +12,7 @@ import { HelmfileSignatureHelpProvider } from './signatureHelp';
 import { HelmfileInlayHintsProvider } from './inlayHints';
 import type { UriLike } from './language';
 import { HelmfileDiagnostics } from './inspection';
-import { HelmfileCodeLensProvider, HELMFILE_SELECT_ENVIRONMENT, HELMFILE_GOTO_TEMPLATE_PARENT, HELMFILE_FIND_TEMPLATE_USAGES, HELMFILE_RENDER_CHART_TEMPLATE } from './codeLens';
+import { HelmfileCodeLensProvider, HELMFILE_SELECT_ENVIRONMENT, HELMFILE_GOTO_TEMPLATE_PARENT, HELMFILE_FIND_TEMPLATE_USAGES, HELMFILE_RENDER_CHART_TEMPLATE, HELMFILE_LINT_CHART } from './codeLens';
 import { HelmfileSemanticTokensProvider, SEMANTIC_TOKEN_TYPES } from './semanticTokens';
 import { HelmfileDocumentSymbolProvider } from './documentSymbol';
 import { HelmfileFoldingRangeProvider } from './folding';
@@ -22,7 +22,7 @@ import { HelmfileStatusBar } from './statusBar';
 import { ChartSourceService } from './chartNavigation';
 import { repositoryService, type RepositoryQuery } from './repositoryService';
 import { repositoryModel, downloadable, query as repositoryQuery } from './repositories';
-import { disposeOperations, runReleaseOperation, renderChartTemplate, selectEnvironment } from './operations';
+import { disposeOperations, runReleaseOperation, renderChartTemplate, selectEnvironment, lintChart } from './operations';
 import { detectProject, projectFor } from './project';
 import { channel } from './execution';
 import { scalarPathText, walkAll, type YPair } from './yamlTree';
@@ -152,6 +152,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
     register(HELMFILE_SELECT_ENVIRONMENT, (uri?: vscode.Uri) => selectEnvironment(env, uri));
     register(HELMFILE_RENDER_CHART_TEMPLATE, (uri?: vscode.Uri) => renderChartTemplate(uri ?? vscode.window.activeTextEditor?.document.uri as vscode.Uri));
+    register(HELMFILE_LINT_CHART, (uri?: vscode.Uri) => lintChart(uri ?? vscode.window.activeTextEditor?.document.uri as vscode.Uri));
+    register('helmfile.lintRelease', (uri?: vscode.Uri, offset?: number) => runReleaseOperation(env, 'lint', false, uri, offset));
+    register('helmfile.lintAllReleases', (uri?: vscode.Uri) => runReleaseOperation(env, 'lint', true, uri, undefined));
     register('helmfile.extractDefine', async (uri?: vscode.Uri, range?: vscode.Range) => {
         const target = uri ?? vscode.window.activeTextEditor?.document.uri;
         const selection = range ?? vscode.window.activeTextEditor?.selection;

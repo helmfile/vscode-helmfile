@@ -137,6 +137,21 @@
                 "category": "Helmfile"
             },
             {
+                "command": "helmfile.lintChart",
+                "title": "Helmfile: Lint Chart",
+                "category": "Helmfile"
+            },
+            {
+                "command": "helmfile.lintRelease",
+                "title": "Helmfile: Lint Release…",
+                "category": "Helmfile"
+            },
+            {
+                "command": "helmfile.lintAllReleases",
+                "title": "Helmfile: Lint All Releases…",
+                "category": "Helmfile"
+            },
+            {
                 "command": "helmfile.extractDefine",
                 "title": "Helmfile: Extract to Named Template",
                 "category": "Helmfile"
@@ -180,6 +195,10 @@
         "menus": {
             "commandPalette": [
                 {
+                    "command": "helmfile.lintRelease",
+                    "when": "editorLangId == helmfile"
+                },
+                {
                     "command": "helmfile.templateRelease",
                     "when": "editorLangId == helmfile"
                 },
@@ -214,12 +233,21 @@
             ],
             "editor/title": [
                 {
+                    "command": "helmfile.lintAllReleases",
+                    "group": "navigation",
+                    "when": "editorLangId == helmfile"
+                },
+                {
                     "command": "helmfile.diffAllReleases",
                     "group": "navigation",
                     "when": "editorLangId == helmfile"
                 }
             ],
             "helmfile.releaseActions": [
+                {
+                    "command": "helmfile.lintRelease",
+                    "group": "0_lint"
+                },
                 {
                     "command": "helmfile.templateRelease",
                     "group": "1_template"

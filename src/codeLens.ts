@@ -5,16 +5,17 @@
 import * as vscode from 'vscode';
 import { chartFileOf, chartTemplateContextFor } from './chartContext';
 import {
-    chartRenderLens,
+    chartLenses,
     computeStateLenses,
     HELMFILE_FIND_TEMPLATE_USAGES,
     HELMFILE_GOTO_TEMPLATE_PARENT,
+    HELMFILE_LINT_CHART,
     HELMFILE_RENDER_CHART_TEMPLATE,
     HELMFILE_SELECT_ENVIRONMENT,
     type LensComputation,
 } from './lensEngine';
 
-export { HELMFILE_FIND_TEMPLATE_USAGES, HELMFILE_GOTO_TEMPLATE_PARENT, HELMFILE_RENDER_CHART_TEMPLATE, HELMFILE_SELECT_ENVIRONMENT };
+export { HELMFILE_FIND_TEMPLATE_USAGES, HELMFILE_GOTO_TEMPLATE_PARENT, HELMFILE_LINT_CHART, HELMFILE_RENDER_CHART_TEMPLATE, HELMFILE_SELECT_ENVIRONMENT };
 import { mutatingCommandsEnabled, type EnvironmentService } from './settings';
 import { contentStamp, type SourceFile } from './values';
 import { parseTree } from './yamlTree';
@@ -42,8 +43,8 @@ export class HelmfileCodeLensProvider implements vscode.CodeLensProvider {
             return new vscode.CodeLens(range, command);
         };
         if (chartTemplate) {
-            // Chart template files: a single render action instead of state lenses.
-            return [toLens(chartRenderLens(chartTemplate.name))];
+            // Chart template files: lint + render instead of state lenses.
+            return chartLenses(chartTemplate.name).map(toLens);
         }
         const text = document.getText();
         const source: SourceFile = { uri: document.uri, text, tree: parseTree(text) };

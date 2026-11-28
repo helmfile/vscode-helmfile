@@ -9,7 +9,7 @@ import * as vscode from 'vscode';
 import { settings } from './settings';
 import { clean, preview as previewMessage, reason } from './downloadDiagnostics';
 
-export type HelmfileOperationKind = 'template' | 'diff' | 'apply' | 'destroy';
+export type HelmfileOperationKind = 'template' | 'diff' | 'apply' | 'destroy' | 'lint';
 
 export interface HelmfileCommandSpec {
     /** Absolute state file path. */
@@ -31,6 +31,7 @@ export function commandProblem(command: HelmfileCommandSpec): string | null {
     if (command.release && !NAME_PATTERN.test(command.release)) return 'Invalid release name';
     if (command.namespace && !NAME_PATTERN.test(command.namespace)) return 'Invalid namespace';
     if (command.operation === 'diff' && !command.release && command.namespace) return 'The whole state cannot be scoped to a namespace';
+    if ((command.operation === 'template' || command.operation === 'lint') && !command.release && command.namespace) return 'The whole state cannot be scoped to a namespace';
     if (!command.environment || /\s/.test(command.environment)) return 'Invalid environment name';
     return null;
 }
@@ -64,6 +65,8 @@ export function buildCommand(command: HelmfileCommandSpec): BuiltCommand {
         env['HELM_DIFF_TOOL'] = '';
     } else if (command.operation === 'template') {
         args.push('--no-color', 'template');
+    } else if (command.operation === 'lint') {
+        args.push('--no-color', 'lint');
     } else {
         args.push(command.operation);
     }
