@@ -13,8 +13,8 @@ chart 变成一等代码：模式感知的补全与校验、Go 模板智能诊�
 - **helmfile.yaml** —— 字段 / chart / 仓库 / values / 环境补全，未知字段与
   缺失文件校验，环境切换
 - **Helm chart** —— 生效值补全、`values.schema.json` 检查、`$var` 与
-  `range` 感知、`include`/`define` 跳转、`helm template` Code Lens
-- **操作** —— 按 release 执行 `template` / `diff` / `apply` / `destroy`，
+  `range` 感知、`include`/`define` 跳转、`helm lint` / `helm template` Code Lens
+- **操作** —— 按 release 执行 `lint` / `template` / `diff` / `apply` / `destroy`,
   带 diff 审阅，全程静态、无需集群
 
 自 [helmfile-intellij-plugin](https://github.com/k3rnL/helmfile-intellij-plugin)
@@ -150,9 +150,9 @@ Host),自带 `examples/` 下的示例状态文件。
 
 ### 运行
 
-- 每个 release 名上的 CodeLens:**Template / Diff / Apply / Destroy**。
-- 编辑器右键菜单 → *Helmfile Release Actions*;**Helmfile: Diff All
-  Releases…** 对整个状态做 diff。
+- 每个 release 名上的 CodeLens:**Lint / Template / Diff / Apply / Destroy**。
+- 编辑器右键菜单 → *Helmfile Release Actions*;**Helmfile: Lint All
+  Releases…** / **Helmfile: Diff All Releases…** 对整个状态执行。
 - 对话框提供环境选择、release/namespace 输入与命令预览;受保护环境
   (正则,默认 `prod.*`)需要显式确认。
 - **Template** 渲染到只读查看器:*All manifests.yaml* 及按
@@ -160,6 +160,11 @@ Host),自带 `examples/` 下的示例状态文件。
 - **Apply** 先审阅 diff,经 *Apply reviewed changes* 继续(期间状态文件被
   修改则阻断)。
 - **Diff** 按资源打开 VSCode 原生对比视图(新增 / 修改 / 删除)。
+- **Lint** 对所选 release 或整个状态执行 `helmfile lint`(逐 chart 调用
+  `helm lint`),所有结果进入 **问题** 面板(来源 `helmfile-lint`):模板错误
+  定位到具体模板行,消息里附带 Go 模板回溯;缺 icon 等 `[INFO]` 行记为
+  Information。任一 chart 失败时 `helmfile lint` 退出码非 0 —— 结果本身就是
+  报告,警告气泡只做汇总(如 `2 errors, 0 warnings`)。
 
 ### 校验
 
@@ -221,8 +226,9 @@ Host),自带 `examples/` 下的示例状态文件。
   `helmfile.chartValueHints: false` 关闭。
 - chart 模板文件的大纲展示 YAML 结构(模板动作已被遮蔽,`{{ .Values.x }}`
   不会破坏键名),并附带 `define` 声明符号。
-- **▶ Render Chart Template** Code Lens 对 chart 执行 `helm template`,在侧边
-  编辑器中展示渲染后的清单。
+- **✓ Lint Chart** Code Lens 对 chart 执行 `helm lint`,结果进入问题面板
+  (映射方式与 release 上的 **Lint** 相同);**▶ Render Chart Template**
+  Code Lens 对 chart 执行 `helm template`,在侧边编辑器中展示渲染后的清单。
 - Hover 展示内置变量文档、预览生效值(含来源与 `values.schema.json` 描述)、
   展开 `include` 背后的 `define` 内容,以及 `range` 元素字段的解析结果。
 - 转到定义 / 查找引用在 `include`/`template` 调用与 `define` 声明之间跳转;

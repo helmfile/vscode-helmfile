@@ -20,24 +20,69 @@ import {
     disposeChannel,
     isProtectedEnvironment,
     protectionProblem,
-    runHelmfile,
     reportRunFailure,
+    runHelmfile,
+    type BuiltCommand,
     type HelmfileCommandSpec,
     type HelmfileOperationKind,
+    type RunResult,
 } from './execution';
 import { OutputViewer, disposeOutputProvider, parseDiffOutput, parseTemplateOutput, diffPartial } from './outputs';
 import { declarationAt, literal } from './releaseTarget';
+import { chartRootsFor, parseLintOutput, type LintFinding, type LintReport } from './lintEngine';
 
 const OPERATION_LABELS: Record<HelmfileOperationKind, string> = {
     template: 'Template',
     diff: 'Diff',
     apply: 'Apply',
     destroy: 'Destroy',
+    lint: 'Lint',
 };
 
 const execFileAsync = promisify(execFile);
 const templateViewer = new OutputViewer('template');
 const diffViewer = new OutputViewer('diff');
+let lintDiagnostics: vscode.DiagnosticCollection | undefined;
+
+/** Diagnostics from the last lint run (source `helmfile-lint`, replaced on every run). */
+function lintCollection(): vscode.DiagnosticCollection {
+    if (!lintDiagnostics) lintDiagnostics = vscode.languages.createDiagnosticCollection('helmfile-lint');
+    return lintDiagnostics;
+}
+
+const LINT_SEVERITY: Record<LintFinding['severity'], vscode.DiagnosticSeverity> = {
+    error: vscode.DiagnosticSeverity.Error,
+    warning: vscode.DiagnosticSeverity.Warning,
+    info: vscode.DiagnosticSeverity.Information,
+};
+
+/**
+ * Publish lint findings to Problems. Findings that name a file become
+ * diagnostics; the rest are only logged. Returns a one-line summary.
+ */
+export function publishLintReport(report: LintReport, scope: string): string {
+    const collection = lintCollection();
+    collection.clear();
+    const byFile = new Map<string, vscode.Diagnostic[]>();
+    let unplaced = 0;
+    for (const finding of report.findings) {
+        const lines = [finding.message, ...finding.detail];
+        if (!finding.file) {
+            unplaced++;
+            channel().appendLine(`[helm lint] ${lines.join(' ')}`);
+            continue;
+        }
+        const range = new vscode.Range(Math.max(0, (finding.line ?? 1) - 1), Math.max(0, (finding.column ?? 1) - 1), Math.max(0, (finding.line ?? 1) - 1), Number.MAX_SAFE_INTEGER);
+        const diagnostic = new vscode.Diagnostic(range, `helm lint: ${lines.join('\n')}`, LINT_SEVERITY[finding.severity]);
+        diagnostic.source = 'helmfile-lint';
+        diagnostic.code = 'helm lint';
+        const uri = vscode.Uri.file(finding.file);
+        byFile.set(uri.toString(), [...(byFile.get(uri.toString()) ?? []), diagnostic]);
+    }
+    for (const [key, diagnostics] of byFile) collection.set(vscode.Uri.parse(key), diagnostics);
+    const counts = `${report.errors} error${report.errors === 1 ? '' : 's'}, ${report.warnings} warning${report.warnings === 1 ? '' : 's'}`;
+    return `${scope}: ${report.summary ?? counts}${unplaced ? ` (${unplaced} not placed in a file; see Helmfile output)` : ''}`;
+}
 
 /** True (after warning the user) when a mutating operation is blocked by settings. */
 async function mutatingBlocked(operation: HelmfileOperationKind): Promise<boolean> {
@@ -70,6 +115,42 @@ export async function renderChartTemplate(uri: vscode.Uri): Promise<void> {
                 channel().appendLine(`helm template ${chart.name} failed: ${message}`);
                 void vscode.window.showErrorMessage(`Helmfile: helm template failed: ${message.slice(0, 300)}`);
             }
+        },
+    );
+}
+
+/** Run `helm lint` on the chart owning `uri`'s document and publish the findings. */
+export async function lintChart(uri: vscode.Uri): Promise<void> {
+    const chart = chartTemplateContextFor(chartFileOf(uri), contentStamp());
+    if (!chart) return;
+    await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `Helmfile: linting chart '${chart.name}'…` },
+        async () => {
+            let stdout = '';
+            let stderr = '';
+            try {
+                // No `--no-color`: `helm lint` has no such flag (helmfile does), and
+                // execFile has no TTY, so helm never emits colour codes here.
+                ({ stdout, stderr } = await execFileAsync(settings().helmExecutable, ['lint', chart.root], { timeout: 60_000, maxBuffer: 20 * 1024 * 1024 }));
+            } catch (error) {
+                const failed = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string; killed?: boolean };
+                // helm exits 1 when a chart fails to lint: the output is the
+                // report, not a crash. Spawn failures (ENOENT) have no stdout.
+                if (typeof failed.stdout !== 'string' || failed.stdout.trim().length === 0) {
+                    const message = failed.killed ? 'timed out' : failed.message;
+                    channel().appendLine(`helm lint ${chart.root} failed: ${message}`);
+                    void vscode.window.showErrorMessage(`Helmfile: helm lint failed: ${message.slice(0, 300)}`);
+                    return;
+                }
+                stdout = failed.stdout;
+                stderr = failed.stderr ?? '';
+            }
+            channel().appendLine(`$ helm lint ${chart.root}`);
+            const report = parseLintOutput(stdout, stderr, new Map([[chart.name, chart.root]]));
+            report.findings.forEach(finding => channel().appendLine(`[helm lint] [${finding.severity}] ${finding.file ?? chart.root}: ${[finding.message, ...finding.detail].join(' ')}`));
+            const summary = publishLintReport(report, `Lint chart '${chart.name}'`);
+            if (report.errors > 0) void vscode.window.showWarningMessage(`Helmfile: ${summary}`);
+            else void vscode.window.showInformationMessage(`Helmfile: ${summary}`);
         },
     );
 }
@@ -117,7 +198,6 @@ export function releaseInputProblem(operation: HelmfileOperationKind, value: str
     if (operation !== 'diff' && value.trim() === '') return 'Release name is required for this action';
     return null;
 }
-
 /** Port of HelmfileReleaseDialog: environment → release → namespace → preview. */
 async function collectInputs(env: EnvironmentService, uri: vscode.Uri, operation: HelmfileOperationKind, suggestedRelease: string): Promise<DialogInputs | null> {
     const names = environmentNames(uri, env.get(uri));
@@ -173,6 +253,10 @@ async function runDirect(command: HelmfileCommandSpec): Promise<void> {
         return;
     }
     const exit = command.operation === 'diff' && result.exitCode === 2 ? 0 : result.exitCode;
+    if (command.operation === 'lint') {
+        await showLintResult(built, result, command);
+        return;
+    }
     if (exit !== 0) {
         reportRunFailure(built, result);
         return;
@@ -188,6 +272,26 @@ async function runDirect(command: HelmfileCommandSpec): Promise<void> {
     }
     // destroy: report completion.
     void vscode.window.showInformationMessage(`Helmfile: destroy completed for ${command.release || 'all releases'} (${command.environment}).`);
+}
+
+/** `helmfile lint` exits non-zero when any chart fails: the output is the report either way. */
+async function showLintResult(built: BuiltCommand, result: RunResult, command: HelmfileCommandSpec): Promise<void> {
+    const source = readSource(vscode.Uri.file(command.file));
+    const roots = source ? chartRootsFor(path.dirname(command.file), source.tree, dir => fs.existsSync(dir) && fs.statSync(dir).isDirectory()) : new Map<string, string>();
+    const report = parseLintOutput(result.stdout, result.stderr, roots);
+    if (report.findings.length === 0 && result.exitCode !== 0) {
+        // Nothing parseable: helmfile itself failed (bad flag, missing binary…).
+        reportRunFailure(built, result);
+        return;
+    }
+    const scope = `Lint ${command.release || 'all releases'} (${command.environment})`;
+    const summary = publishLintReport(report, scope);
+    channel().appendLine(`${summary}`);
+    if (result.exitCode === 0) {
+        void vscode.window.showInformationMessage(`Helmfile: ${summary}`);
+        return;
+    }
+    void vscode.window.showWarningMessage(`Helmfile: ${summary}`, 'Show Output');
 }
 
 /** Apply = review the diff, then continue with the real apply once. */
@@ -271,6 +375,8 @@ function releaseTargetAt(uri: vscode.Uri | undefined, offset: number | undefined
 export function disposeOperations(): void {
     templateViewer.dispose();
     diffViewer.dispose();
+    lintDiagnostics?.dispose();
+    lintDiagnostics = undefined;
     disposeOutputProvider();
     disposeChannel();
 }

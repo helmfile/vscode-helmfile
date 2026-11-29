@@ -50,8 +50,8 @@ export function isChartTemplateFile(file: string): boolean {
 }
 
 /** fsPath of a file: URI, or null — chart features are disk-backed. */
-export function chartFileOf(uri: { readonly scheme: string; readonly fsPath: string }): string | null {
-    return uri.scheme === 'file' ? uri.fsPath : null;
+export function chartFileOf(uri: { readonly scheme: string; readonly fsPath: string } | undefined): string | null {
+    return uri && uri.scheme === 'file' ? uri.fsPath : null;
 }
 
 export interface ChartTemplateContext {

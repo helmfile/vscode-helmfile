@@ -1883,7 +1883,7 @@ function httpQuery0(_index: unknown): Parameters<typeof import('../src/completio
     const lensDoc = mkChartDoc('apiVersion: apps/v1\n');
     (lensDoc as { lineAt?: unknown }).lineAt = () => ({ range: { start: new vscode.Position(0, 0), end: new vscode.Position(0, 17) } });
     const lenses = new HelmfileCodeLensProvider(env).provideCodeLenses(lensDoc as never) as { command?: { command: string; title: string } }[];
-    check('render code lens on chart template', lenses.length === 1 && lenses[0].command != null && lenses[0].command.command === 'helmfile.renderChartTemplate' && lenses[0].command.title.includes('mychart'), JSON.stringify(lenses.map(l => l.command && l.command.title)));
+    check('render + lint code lenses on chart template', lenses.length === 2 && lenses[0].command?.command === 'helmfile.lintChart' && lenses[1].command?.command === 'helmfile.renderChartTemplate' && lenses[1].command.title.includes('mychart'), JSON.stringify(lenses.map(l => l.command && l.command.title)));
 
     // ---- Document symbols: define outline. ----
     const symbolsProvider = new HelmfileDocumentSymbolProvider();
@@ -2208,7 +2208,7 @@ function httpQuery0(_index: unknown): Parameters<typeof import('../src/completio
 
 // Route B engine extraction: engines are editor-neutral and callable without vscode.
 {
-    for (const engine of ['language.ts', 'valuePath.ts', 'hoverEngine.ts', 'completionEngine.ts', 'functionCatalog.ts', 'inspectionEngine.ts', 'referenceEngine.ts', 'codeActionEngine.ts', 'signatureEngine.ts', 'selectionEngine.ts', 'foldingEngine.ts', 'symbolEngine.ts', 'inlayEngine.ts', 'lensEngine.ts', 'contextualCompletion.ts']) {
+    for (const engine of ['language.ts', 'valuePath.ts', 'hoverEngine.ts', 'completionEngine.ts', 'functionCatalog.ts', 'inspectionEngine.ts', 'referenceEngine.ts', 'codeActionEngine.ts', 'signatureEngine.ts', 'selectionEngine.ts', 'foldingEngine.ts', 'symbolEngine.ts', 'inlayEngine.ts', 'lensEngine.ts', 'contextualCompletion.ts', 'lintEngine.ts']) {
         const source = fs.readFileSync(path.join(__dirname, '..', 'src', engine), 'utf8');
         check(`engine ${engine} stays editor-neutral`, !/from 'vscode'/.test(source), 'imports vscode');
     }
@@ -2230,6 +2230,74 @@ function httpQuery0(_index: unknown): Parameters<typeof import('../src/completio
     const { computeHover } = require('../src/hoverEngine') as typeof import('../src/hoverEngine');
     const hover = computeHover(file, '{{ .Chart.Name }}', 9, 'default', { allDefinitions: () => [], evaluate: () => null });
     check('engine hovers chart builtins', hover != null && hover.markdown.includes('Name of the chart'), hover?.markdown.slice(0, 80) ?? 'null');
+}
+
+// ---------------------------------------------------------------- lint engine
+{
+    const { parseLintOutput, chartRootsFor } = require('../src/lintEngine') as typeof import('../src/lintEngine');
+    const { chartLenses, computeStateLenses } = require('../src/lensEngine') as typeof import('../src/lensEngine');
+    const { buildCommand, commandProblem } = require('../src/execution') as typeof import('../src/execution');
+    const roots = new Map([['app', '/ws/charts/app'], ['web', '/ws/charts/web']]);
+
+    // Full helmfile run: one clean chart, one failing chart, then helmfile's
+    // failure dump repeating the child output.
+    const stdout = ['==> Linting ../charts/web', '==> Linting ../charts/app', '[ERROR] templates/: app/templates/bad.yaml:6:8', '  executing "app/templates/bad.yaml" at <include "nope" .>:', '    error calling include:', 'template: no template "nope" associated with template "gotpl"', '', '[ERROR] templates/: parse error at (app/templates/unclosed.yaml:3): unexpected EOF', '', 'Error: 1 chart(s) linted, 1 chart(s) failed', 'in ./helmfile.yaml: command "helm" exited with non-zero status: 1', 'Failed with 1 errors:', 'Error 1: command exited with non-zero status', '  PATH:', '    /usr/local/bin/helm', '  COMBINED OUTPUT:', '    ==> Linting ../charts/app', '    [ERROR] templates/: app/templates/bad.yaml:6:8', '      executing "app/templates/bad.yaml" at <include "nope" .>:', '        error calling include:', '    template: no template "nope" associated with template "gotpl"'].join('\n');
+    const stderr = ['Building dependency release=app, chart=../charts/app', 'Linting release=app, chart=../charts/app', '==> Linting ../charts/web', '[INFO] Chart.yaml: icon is recommended', '[INFO] values.yaml: file does not exist', 'Linting release=web, chart=../charts/web'].join('\n');
+    const report = parseLintOutput(stdout, stderr, roots);
+    eq(report.findings.length, 4, `dedupes the failure dump and keeps each finding once (${JSON.stringify(report.findings.map(f => f.message))})`);
+    eq(report.summary, '1 chart(s) linted, 1 chart(s) failed', 'summary');
+    eq(report.errors, 2, 'error count');
+    eq(report.warnings, 0, 'warning count');
+    const bad = report.findings.find(f => f.file === path.join('/ws/charts/app/templates', 'bad.yaml'));
+    check('template finding resolves file, line and column', bad?.line === 6 && bad?.column === 8, JSON.stringify(bad));
+    eq(bad?.message, 'template: no template "nope" associated with template "gotpl"', 'headline is the root cause (last backtrace line)');
+    eq(bad?.detail.length, 3, 'backtrace kept as detail');
+    const parseError = report.findings.find(f => f.message === 'parse error: unexpected EOF');
+    check('parse error form resolves file and line', parseError?.file === path.join('/ws/charts/app/templates', 'unclosed.yaml') && parseError?.line === 3, JSON.stringify(parseError));
+    const icon = report.findings.find(f => f.message === 'icon is recommended');
+    check('chart-level finding maps to the chart being linted', icon?.file === path.join('/ws/charts/web', 'Chart.yaml') && icon?.severity === 'info', JSON.stringify(icon));
+    check('unresolvable chart keeps the finding without a file', parseLintOutput('[ERROR] templates/: other/templates/x.yaml:1:1', '', roots).findings[0]?.file === null, 'no root for chart → null file');
+
+    // `helm lint <dir>` directly: no `Linting release=` lines, path as typed.
+    const direct = parseLintOutput('==> Linting /ws/charts/app\n[INFO] Chart.yaml: icon is recommended\n[WARNING] values.yaml: unused key\n\n1 chart(s) linted, 0 chart(s) failed', '', new Map([['app', '/ws/charts/app']]));
+    eq(direct.findings.length, 2, 'helm direct findings');
+    eq(direct.findings[1]?.file, path.join('/ws/charts/app', 'values.yaml'), 'helm direct file');
+    eq(direct.findings[1]?.severity, 'warning', 'warning severity');
+    eq(direct.summary, '1 chart(s) linted, 0 chart(s) failed', 'helm direct summary has no `Error:` prefix');
+    eq(parseLintOutput('', '', roots).findings.length, 0, 'empty output');
+
+    // helmfile v1.7.1 failure dump as captured from a real run: `Error 1:`
+    // alone on its line, `EXIT STATUS` without a colon, the chart count only
+    // inside the STDERR section, the template backtrace repeated at the end.
+    const dump = ['Building dependency release=app, chart=../charts/app', 'Linting release=app, chart=../charts/app', 'Failed with 1 errors:', '', 'Error 1:', '  command "/usr/local/bin/helm" exited with non-zero status:', '  ', '  PATH:', '    /usr/local/bin/helm', '  ARGS:', '    2: ../charts/app (13 bytes)', '  ERROR:', '    exit status 1', '  EXIT STATUS', '    1', '  STDERR:', '    Error: 1 chart(s) linted, 1 chart(s) failed', '  COMBINED OUTPUT:', '    ==> Linting ../charts/app', '    [INFO] Chart.yaml: icon is recommended', '    [ERROR] templates/: app/templates/bad.yaml:6:8', '      executing "app/templates/bad.yaml" at <include "nope" .>:', '        error calling include:', '    template: no template "nope" associated with template "gotpl"', '    Error: 1 chart(s) linted, 1 chart(s) failed', ''].join('\n');
+    const dumped = parseLintOutput('==> Linting ../charts/app\n[INFO] Chart.yaml: icon is recommended\n[ERROR] templates/: app/templates/bad.yaml:6:8', dump, roots);
+    eq(dumped.findings.length, 2, `dump repeats nothing (${JSON.stringify(dumped.findings.map(f => f.message))})`);
+    eq(dumped.summary, '1 chart(s) linted, 1 chart(s) failed', 'summary read from the STDERR section');
+
+    // Chart roots come from literal `chart:` entries of releases.
+    const lintRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lint-roots-'));
+    fs.mkdirSync(path.join(lintRoot, 'charts', 'app'), { recursive: true });
+    fs.mkdirSync(path.join(lintRoot, 'charts', 'web'), { recursive: true });
+    fs.writeFileSync(path.join(lintRoot, 'helmfile.yaml'), ['releases:', '  - name: a', '    chart: ./charts/app', '  - name: w', '    chart: ./charts/web/', '  - name: t', '    chart: ./charts/{{ .Env.NAME }}', '  - name: r', '    chart: ingress-nginx', '  - name: g', '    chart: oci://ghcr.io/x/y', '  - name: missing', '    chart: ./charts/nope', 'templates:', '  - name: not-a-release', '    chart: ./charts/app'].join('\n'));
+    const lintTree = parseTree(fs.readFileSync(path.join(lintRoot, 'helmfile.yaml'), 'utf8'));
+    const found = chartRootsFor(lintRoot, lintTree, dir => fs.existsSync(dir) && fs.statSync(dir).isDirectory());
+    eq([...found.keys()].sort().join(','), 'app,web', `only literal local directories (${[...found.keys()].join(',')})`);
+    eq(found.get('web'), path.join(lintRoot, 'charts', 'web'), 'trailing slash normalised');
+    fs.rmSync(lintRoot, { recursive: true, force: true });
+
+    // Command construction mirrors template: `--no-color lint` after the
+    // global flags, release required unless the whole state is linted.
+    const lintCommand = buildCommand({ file: '/ws/helmfile.yaml', release: 'app', namespace: '', environment: 'default', operation: 'lint' });
+    eq(lintCommand.args.join(' '), '--file /ws/helmfile.yaml --environment default --selector name=app --interactive=false --no-color lint', 'lint command line');
+    eq(commandProblem({ file: '/ws/helmfile.yaml', release: '', namespace: 'ns', environment: 'default', operation: 'lint' }), 'The whole state cannot be scoped to a namespace', 'lint namespace guard');
+    eq(commandProblem({ file: '/ws/helmfile.yaml', release: '', namespace: '', environment: 'default', operation: 'lint' }), null, 'whole-state lint is valid');
+
+    // Lenses: one Lint action per release (always shown, non-mutating) and
+    // lint before render on chart files.
+    const lintLenses = computeStateLenses(readSource(STATE)!, 'default', false);
+    check('state lenses include lint per release', lintLenses.filter(l => l.command === 'helmfile.lintRelease').length === lintLenses.filter(l => l.command === 'helmfile.templateRelease').length, JSON.stringify(lintLenses.map(l => l.command)));
+    eq(chartLenses('app').map(l => l.command).join(','), 'helmfile.lintChart,helmfile.renderChartTemplate', 'chart lens order');
+    check('lint chart lens is editor-neutral', chartLenses('app')[0]?.title.includes('helm lint app') === true, chartLenses('app')[0]?.title);
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`);
