@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isStateFileName } from './values';
+import { archiveChartName } from './chartArchive';
 import { parseTree, mappingGet, scalarPathText, type YNode, type YTree } from './yamlTree';
 import { chartSupportEnabled } from './settings';
 
@@ -140,13 +141,17 @@ function readChartName(root: string): string {
     return path.basename(root);
 }
 
-/** Subchart names under `<root>/charts/` (unpacked directories and packaged *.tgz). */
+/** Subchart names under `<root>/charts/`: unpacked directories, and packaged `*.tgz` by chart name (the version suffix is dropped). */
 function readSubcharts(root: string): string[] {
     try {
         return fs
             .readdirSync(path.join(root, 'charts'), { withFileTypes: true })
-            .filter(entry => entry.isDirectory() || (entry.isFile() && entry.name.endsWith('.tgz')))
-            .map(entry => entry.name.replace(/\.tgz$/, ''));
+            .flatMap(entry => {
+                if (entry.isDirectory()) return [entry.name];
+                if (!entry.isFile() || !entry.name.endsWith('.tgz')) return [];
+                const name = archiveChartName(entry.name);
+                return name ? [name] : [];
+            });
     } catch {
         return []; /* no charts/ directory */
     }

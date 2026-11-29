@@ -11,6 +11,7 @@ import { Markdown, matchAll, type HoverDoc } from './language';
 import { chartBuiltinOf, chartFileOf, chartTemplateContextFor, chartTemplateDetected, CHART_BUILTIN_TOKEN, CHART_ROOT_PATHS, type ChartTemplateContext } from './chartContext';
 import { chartModelFor, iterationBaseModel, subchartModel } from './chartModel';
 import { chartTreeDefinesFor, templateCallAt } from './chartDefines';
+import { archiveEntryLabel } from './chartArchivePath';
 import { enclosingIteration, variableBindings } from './chartIteration';
 import { findFunction, functionMarkdown } from './functionCatalog';
 import { ancestors, pairKeyAt, parseTree } from './yamlTree';
@@ -268,7 +269,7 @@ function chartDefineHover(file: string, text: string, offset: number, context: C
     const define = chartTreeDefinesFor(context, contentStamp(), { file, text }).find(candidate => candidate.name === call.name);
     if (!define) return null;
     const content = new Markdown();
-    content.appendMarkdown(`**${define.name}** — named template\n\nDeclared in \`${path.basename(define.file)}\`.`);
+    content.appendMarkdown(`**${define.name}** — named template\n\nDeclared in \`${archiveEntryLabel(define.file) ?? path.basename(define.file)}\`.`);
     content.appendCodeblock(define.body || '(empty)', 'go-template');
     return { markdown: content.toString(), span: { start: call.start, end: call.end } };
 }

@@ -175,7 +175,10 @@ Host),自带 `examples/` 下的示例状态文件。
   `repositories`、`dependencies`……),快速修复可移除整个条目——在
   helmfile 运行时严格解码报错之前抓住 `insatlled:` 这类笔误。
 - 缺失文件警告:`values:` / `secrets:` / `bases:` / `helmfiles:` 条目指向
-  不存在的文件时提示,快速修复创建该文件(含父目录)。
+  不存在的文件时提示,快速修复创建该文件(含父目录)。警告遵循
+  `missingFileHandler`:只有 `Error` 才保留,`Warn` / `Info` / `Debug`
+  会静默(可按 release / environment 或整个 state 声明)。带 URI scheme 的
+  `secrets:` 条目(`vault://…`)交给 secrets 后端,不检查。
 - 未闭合 / 空 / 孤立的 Go 模板定界符与不匹配的 `if` / `range` / `with` /
   `define` / `block` 块,以及 YAML 语法错误——均带快速修复。
 
@@ -218,7 +221,10 @@ Host),自带 `examples/` 下的示例状态文件。
   解析后的值,或元素各异的字段键列表),内层绑定优先,遵循 Go 模板作用域。
 - `include "…"` / `template "…"` 跨 `templates/` 全部文件及**整个 chart 树**补全
   命名模板 (`define`)名 —— Helm 中父 chart 与子 chart 共享同一模板集,
-  定义在父 chart 的 helper 在子 chart 里同样可解析;调用了树内任何位置都
+  定义在父 chart 的 helper 在子 chart 里同样可解析。打包依赖
+  (`charts/<name>-<version>.tgz`)在内存中读取:其模板加入 chart 树,
+  `.Subcharts.<name>.Values` 与解压的子 chart 一样基于其 `values.yaml`
+  解析(并被父 chart 的 `<name>:` 默认值覆盖)。调用了树内任何位置都
   不存在的命名模板会给出警告,并提供 **Create define**
   快速修复 —— 在 `_helpers.tpl` 末尾追加骨架(文件不存在时一并创建)。
 - 行内值提示(Inlay Hints)直接在 `.Values` 引用后显示生效值,悬停可见值的

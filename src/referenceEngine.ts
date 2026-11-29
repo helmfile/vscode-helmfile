@@ -5,6 +5,7 @@
  */
 import { TemplateScanner } from './templateScanner';
 import { chartTreeCallsFor, chartTreeDefinesFor, templateCallAt } from './chartDefines';
+import { archiveEntryText, isArchiveEntry } from './chartArchivePath';
 import { chartModelFor } from './chartModel';
 import type { ChartTemplateContext } from './chartContext';
 import { matchAll } from './language';
@@ -81,7 +82,8 @@ export function chartTemplateDefinitionAt(file: string, text: string, offset: nu
     if (call) {
         const define = chartTreeDefinesFor(context, contentStamp(), { file, text })
             .find(candidate => candidate.name === call.name);
-        return define ? { file: define.file, start: define.start, end: define.start } : null;
+        // A define inside a packaged `.tgz` has no file to open.
+        return define && !isArchiveEntry(define.file) ? { file: define.file, start: define.start, end: define.start } : null;
     }
     const valuePath = valuePathAt(text, offset);
     if (valuePath) {
@@ -211,6 +213,11 @@ export function definitionAt(file: string, offset: number, environment: string, 
 
 /* ------------------------------- references ------------------------------ */
 
+/** Text of a file the chart tree knows: open buffer/disk via `deps`, or a packaged archive entry (never on disk). */
+function readableText(file: string, deps: Pick<ReferenceDeps, 'read'>): string | undefined {
+    return isArchiveEntry(file) ? archiveEntryText(file) ?? undefined : deps.read(file);
+}
+
 /**
  * Named-template references inside a chart: on an `include`/`template`
  * name or on the `define` declaration itself, every declaration and call
@@ -224,12 +231,12 @@ export function chartTemplateReferenceSpans(currentFile: string, text: string, o
     if (!target) return [];
     const locations: EngineLocation[] = [];
     for (const define of chartTreeDefinesFor(context, stamp, current)) {
-        if (define.name === target && deps.read(define.file) !== undefined) {
+        if (define.name === target && readableText(define.file, deps) !== undefined) {
             locations.push({ file: define.file, start: define.start, end: define.start });
         }
     }
     for (const call of chartTreeCallsFor(context, stamp, current)) {
-        if (call.name === target && deps.read(call.file) !== undefined) {
+        if (call.name === target && readableText(call.file, deps) !== undefined) {
             locations.push({ file: call.file, start: call.start, end: call.start });
         }
     }
@@ -368,6 +375,8 @@ export function chartTemplateRenameEdits(currentFile: string, text: string, offs
     const edits: EngineTextEdit[] = [];
     for (const define of chartTreeDefinesFor(context, stamp, current)) {
         if (define.name !== target) continue;
+        // A packaged define cannot be edited; refuse instead of renaming half a tree.
+        if (isArchiveEntry(define.file)) return null;
         const body = deps.read(define.file);
         if (body === undefined) continue;
         const span = defineLiteralSpan(define, body);
@@ -375,6 +384,7 @@ export function chartTemplateRenameEdits(currentFile: string, text: string, offs
     }
     for (const call of chartTreeCallsFor(context, stamp, current)) {
         if (call.name !== target) continue;
+        if (isArchiveEntry(call.file)) return null;
         if (deps.read(call.file) === undefined) continue;
         edits.push({ file: call.file, start: call.start, end: call.end, newText: name });
     }
