@@ -1518,6 +1518,226 @@ function httpQuery0(_index: unknown): Parameters<typeof import('../src/completio
     diagnostics.analyze(offsetDoc(flowFile, '{{ .Values.key }}: value\n'));
     check('templated key line stays clean', captured.length === 0, JSON.stringify(captured.map(d => (d as { message: string }).message)));
 
+    // Templated key with a BLOCK value: the colon sits at line end. This is
+    // the `{{ range }}`-generated-keys pattern. A line-end colon is a real
+    // separator, not template glue — eating it degraded the key into a stray
+    // plain scalar and broke every nested line under it.
+    captured.length = 0;
+    diagnostics.analyze(offsetDoc(flowFile, [
+        'environments:',
+        '{{ $environments := (readFile "bases/environments.yaml" | fromYaml) }}',
+        '{{ range $key, $env := (index $environments "environments") }}',
+        '  {{ $key }}:',
+        '    values:',
+        '      - "environments/{{ $key }}/*.yaml.gotmpl"',
+        '{{- end }}',
+        '',
+        'helmfiles:',
+        '  - path: applications/infra.yaml.gotmpl',
+        '',
+        'missingFileHandler: Error',
+    ].join('\n')));
+    check('range-generated key with block value stays clean', captured.length === 0, JSON.stringify(captured.map(d => (d as { message: string }).message)));
+    captured.length = 0;
+    diagnostics.analyze(offsetDoc(flowFile, '{{ .Values.key }}:\n  nested: 1\n'));
+    check('templated key with nested mapping stays clean', captured.length === 0, JSON.stringify(captured.map(d => (d as { message: string }).message)));
+    captured.length = 0;
+    diagnostics.analyze(offsetDoc(flowFile, 'parent:\n  {{ .Values.key }}:\n'));
+    check('indented templated key with null value stays clean', captured.length === 0, JSON.stringify(captured.map(d => (d as { message: string }).message)));
+    // Pin the masking itself: a line-end colon survives as a key, glue colons
+    // are still filled.
+    {
+        const { TemplateScanner, fillMaskedTemplateKeys } = require('../src/templateScanner') as typeof import('../src/templateScanner');
+        const lines = fillMaskedTemplateKeys(TemplateScanner.maskForYaml('  {{ $key }}:\n    a: b\n')).split('\n');
+        check('line-end colon after action is kept as a templated key', /^x+:$/.test(lines[0]), JSON.stringify(lines[0]));
+        const glued = TemplateScanner.maskForYaml('image: {{ .repo }}:{{ .tag }}\nimage: {{ .repo }}:latest\nimage: nginx:{{ .tag }}\n').split('\n').map(line => line.trim().replace(/ {2,}/g, ' '));
+        check('glue colons are still filled', JSON.stringify(glued) === JSON.stringify(['image: x', 'image: xlatest', 'image: nginxx', '']), JSON.stringify(glued));
+    }
+
+    // Masking regressions. The masked projection must parse as YAML for
+    // every template that renders to valid YAML: templated keys inside
+    // sequence items, brackets inside plain scalars, multi-line flow
+    // collections, block scalars whose content is templated.
+    {
+        const { TemplateScanner, fillMaskedTemplateKeys } = require('../src/templateScanner') as typeof import('../src/templateScanner');
+        const analyze = (text: string) => {
+            captured.length = 0;
+            diagnostics.analyze(offsetDoc(flowFile, text));
+            return JSON.stringify(captured.map(d => (d as { message: string }).message));
+        };
+        const clean = (name: string, text: string) => {
+            const detail = analyze(text);
+            check(name, detail === '[]', detail);
+        };
+        const reports = (name: string, text: string) => {
+            const detail = analyze(text);
+            check(name, detail !== '[]', fillMaskedTemplateKeys(TemplateScanner.maskForYaml(text)));
+        };
+        const maskIs = (name: string, text: string, expected: string) => {
+            const actual = fillMaskedTemplateKeys(TemplateScanner.maskForYaml(text));
+            check(name, actual === expected, JSON.stringify(actual));
+        };
+
+        // Templated keys in sequence items: `fillMaskedTemplateKeys` fills
+        // right after the `- ` so nested lines line up with the key column.
+        maskIs('sequence-item templated key is filled after the dash', '- -   {{ .k }}:', '- - xxxxxxxxxx:');
+        maskIs('templated key at column 0 keeps its column', '{{ .k }}: |', 'xxxxxxxx: |');
+        clean('sequence-item templated key with nested mapping', '- {{ .k }}:\n    a: 1\n');
+        clean('sequence-item templated key with deeper nested mapping', '- {{ .k }}:\n      a: 1\n');
+        clean('nested sequence-item templated key', '- -   {{ .k }}:\n      a: 1\n');
+        clean('sequence-item templated key with templated value', '-   {{ .k }}: {{ .v }}\n');
+        clean('sequence-item templated key with CRLF', '- {{ .k }}:\r\n    a: 1\r\n');
+        clean('sequence-item templated key inside range', '{{- range .Values.items }}\n- {{ .name }}:\n    a: 1\n{{- end }}\n');
+
+        // Brackets inside plain scalars must not open a flow collection:
+        // the stray depth turned later block-level `{{- if }}` lines into
+        // stray scalars.
+        clean('stray [ in plain scalar then block action', 'desc: see docs[1\n{{- if .x }}\nfoo: 1\n{{- end }}\n');
+        clean('stray { in plain scalar then block action', 'desc: a{b\n{{- if .x }}\nfoo: 1\n{{- end }}\n');
+        clean('stray [ before an action in the same scalar', 'desc: a{b {{ .x }}\n{{- if .x }}\nfoo: 1\n{{- end }}\n');
+        clean('scalar ending in [ then block action', 'desc: a[\n{{- if .x }}\nfoo: 1\n{{- end }}\n');
+        clean('flow value then block action', 'a: [b, c]\n{{- if .x }}\nd: e\n{{- end }}\n');
+        clean('multi-line flow then block action', 'a: [\n  b,\n]\n{{- if .x }}\nd: e\n{{- end }}\n');
+        maskIs('bracket after an action value opens a flow', 'a: {{ .x }} [{{ .y }}]', 'a:          [xxxxxxxx]');
+
+        // Multi-line flow collections: the closing `}` of one action must
+        // not be re-read as closing the collection.
+        maskIs('every action in a multi-line flow is filled', 'args: [\n  {{ a }},\n  {{ b }},\n]', 'args: [\n  xxxxxxx,\n  xxxxxxx,\n]');
+        clean('multi-line flow with three actions', 'args: [\n  {{ a }},\n  {{ b }},\n  {{ c }},\n]\n');
+        clean('nested multi-line flows', 'a: [\n  [{{ x }}, {{ y }}],\n  {{ z }},\n]\n');
+        clean('single-line flow with templated keys', 'a: [{{ k1 }}: 1, {{ k2 }}: 2, {{ k3 }}: 3]\n');
+
+        // Block scalars: an action-only content line must become content,
+        // not a more-indented leading empty line.
+        maskIs('action-only block scalar content is filled', 'script: |\n  {{ .x }}\n', 'script: |\n  xxxxxxxx\n');
+        clean('block scalar with templated and literal content', 'script: |\n  {{ .Values.script }}\n  echo done\n');
+        clean('block scalar with templated content only', 'script: |\n  {{ .Values.script }}\n');
+        clean('strip block scalar with templated content', 'script: |-\n  {{ .x }}\n');
+        clean('folded block scalar with templated content', 'script: >-\n  {{ .x }}\n');
+        clean('block scalar with explicit indent indicator', 'script: |2\n  {{ .x }}\n');
+        clean('block scalar header with comment', 'script: | # keep newlines\n  {{ .x }}\n');
+        clean('block scalar in sequence item', '- |\n  {{ .x }}\n');
+        clean('indented block scalar header', 'a:\n  b: |\n    {{ .x }}\n');
+        clean('templated key with block scalar value', '{{ .k }}: |\n  {{ .x }}\n');
+        clean('range-generated key with block scalar value', '{{ range .Values.x }}\n{{ .name }}: |\n  {{ .script }}\n{{ end }}\n');
+        clean('conditional inside block scalar', 'script: |\n  {{- if .x }}\n  echo a\n  {{- end }}\n');
+        clean('action mid-line inside block scalar', 'script: |\n  echo {{ .x }} done\n');
+        clean('dedented sibling after block scalar', 'script: |\n  {{ .x }}\nfoo: 1\n');
+        clean('trailing | in plain scalar is not a header', 'desc: a |\n  {{ .x }}\n');
+
+        // True positives: a value ending in ':' renders to invalid YAML and
+        // must still be reported; genuine indentation errors surface too.
+        reports('value ending with a colon is reported', 'foo: {{ .x }}:');
+        reports('value ending with a colon and space is reported', 'foo: {{ .x }}: ');
+        clean('quoted value ending with a colon is clean', 'foo: "{{ .x }}:"');
+        reports('genuine indentation error is reported', 'a: 1\n  b: 2\n');
+    }
+
+    // Left-trim markers (`{{- `) swallow the preceding newline, so the
+    // action's line does not exist after rendering and must not be masked
+    // as a blank line: inside a block scalar a blank line indented deeper
+    // than the content is an error, and after a plain scalar it looks like
+    // a continuation. Such actions are folded onto the previous line.
+    {
+        const { TemplateScanner, fillMaskedTemplateKeys } = require('../src/templateScanner') as typeof import('../src/templateScanner');
+        const analyze = (text: string) => {
+            captured.length = 0;
+            diagnostics.analyze(offsetDoc(flowFile, text));
+            return JSON.stringify(captured.map(d => (d as { message: string }).message));
+        };
+        const clean = (name: string, text: string) => {
+            const detail = analyze(text);
+            check(name, detail === '[]', detail);
+        };
+        const reports = (name: string, text: string) => {
+            const detail = analyze(text);
+            check(name, detail !== '[]', detail);
+        };
+        const maskIs = (name: string, text: string, expected: string) =>
+            check(name, fillMaskedTemplateKeys(TemplateScanner.maskForYaml(text)) === expected, fillMaskedTemplateKeys(TemplateScanner.maskForYaml(text)));
+
+        // Block scalars: a left-trimmed control action after the header must not
+        // become a leading blank line that is more indented than the content.
+        maskIs('left-trimmed action is folded onto the header line',
+            'script: |\n{{- if .x }}\n  echo a\n{{- end }}\n',
+            'script: |             \n  echo a           \n');
+        clean('left-trimmed control actions around block scalar content',
+            'script: |\n{{- if .x }}\n  echo a\n{{- end }}\n');
+        clean('left-trimmed control actions with templated block scalar content',
+            'script: |\n{{- if .x }}\n  {{ .y }}\n  echo a\n{{- end }}\n');
+        clean('left-trimmed range around block scalar content',
+            'script: |\n{{- range .Values.steps }}\n  {{ . }}\n{{- end }}\n');
+        clean('left-trimmed if/else/end around block scalar content',
+            'script: |\n{{- if .x }}\n  echo a\n{{- else }}\n  echo b\n{{- end }}\n');
+        clean('left-trimmed actions at the content indentation',
+            'script: |\n  {{- if .x }}\n  echo a\n  {{- end }}\n');
+        clean('left-trimmed action after a blank line in a block scalar',
+            'script: |\n\n{{- if .x }}\n  echo a\n{{- end }}\n');
+        clean('left-trimmed actions with CRLF line endings',
+            'script: |\r\n{{- if .x }}\r\n  echo a\r\n{{- end }}\r\n');
+        clean('left-trimmed end action after content',
+            'script: |\n  {{- if .x }}\n  echo a\n  {{- end }}\nother: 1\n');
+        clean('left-trimmed action after a block scalar header comment',
+            'script: | # keep\n{{- if .x }}\n  echo a\n{{- end }}\n');
+        clean('nested left-trimmed actions around a block scalar',
+            '{{- if .x }}\nscript: |\n  {{- if .y }}\n  echo a\n  {{- end }}\n{{- end }}\n');
+        clean('range-generated key with left-trimmed block scalar content',
+            '{{ range .Values.x }}\n{{ .name }}: |\n  {{- if .script }}\n  {{ .script }}\n  {{- end }}\n{{ end }}\n');
+        clean('non-trimmed control actions inside a block scalar',
+            'script: |\n  {{ if .x }}\n  echo a\n  {{ end }}\n');
+        clean('left-trimmed output action after block scalar content',
+            'script: |\n  echo {{- .x }}\n');
+
+        // Block level: a folded action must not look like a continuation of
+        // the previous plain scalar, mapping or comment.
+        clean('mapping continues after a left-trimmed control action',
+            'a: 1\n{{- if .x }}\nb: 2\n{{- end }}\nc: 3\n');
+        clean('plain scalar then left-trimmed control action',
+            'desc: foo\n{{- if .x }}\n  bar\n{{- end }}\n');
+        clean('comment then left-trimmed control action',
+            '# c\n{{- if .x }}\na: 1\n{{- end }}\n');
+        clean('sequence items through a left-trimmed control action',
+            'items:\n{{- if .x }}\n  - a\n  - b\n{{- end }}\n');
+        clean('null key then left-trimmed control action then nested mapping',
+            'key:\n{{- if .x }}\n  a: 1\n{{- end }}\n');
+        clean('left-trimmed variable declaration',
+            '{{- $x := .Values.x }}\na: 1\n');
+        clean('left-trimmed variable assignment',
+            '{{- $x := .a }}\n{{- $x = .Values.x }}\na: 1\n');
+        clean('left-trimmed range variable declaration',
+            '{{- $x, $y := range .Values.x }}\na: 1\n');
+        clean('left-trimmed control action at file start',
+            '{{- if .x }}\na: 1\n{{- end }}\n');
+        clean('indented left-trimmed control action then sibling mapping',
+            'a: 1\n  {{- if .x }}\nb: 2\n  {{- end }}\n');
+
+        // Flow collections.
+        clean('flow entries through a left-trimmed control action',
+            'a: [\n  1,\n{{- if .x }}\n  2,\n{{- end }}\n]\n');
+        clean('flow entry generated by a left-trimmed control action',
+            'a: [\n{{- if .x }}\n  {{ .y }},\n{{- end }}\n]\n');
+        clean('flow sequence joined by commas inside a range',
+            'args: [{{ range $i, $v := .Values.list }}{{ if $i }},{{ end }}{{ $v }}{{ end }}]\n');
+        clean('flow map with control actions',
+            'a: {\n  {{ if .x }}\n  k: {{ .y }},\n  {{ end }}\n}\n');
+
+        // The fold is a layout decision only: `|` in a plain scalar value
+        // is still not a block scalar header.
+        clean('plain scalar ending with a pipe then an action',
+            'key: {{ .x }} |\n  {{ .y }}\n');
+        clean('action content ending with a pipe then a deeper action',
+            'key: |\n  {{ .x }} |\n    {{ .y }}\n');
+
+        // Right-trim markers swallow the following newline, which equal-length
+        // masking cannot express; the result is a genuine error either way.
+        reports('right-trimmed control action inside a block scalar is reported',
+            'script: |\n{{ if .x -}}\n  echo a\n{{ end }}\n');
+        reports('left-trimmed control action glued to a mapping key is reported',
+            'a:\n{{- if .x }}b: 1\n{{- end }}\n');
+        reports('non-trimmed control action indented deeper than block scalar content is reported',
+            'script: |\n    {{ if .x }}\n  echo a\n');
+    }
+
     // The same key in two different conditional branches never coexists.
     captured.length = 0;
     diagnostics.analyze(offsetDoc(flowFile, [
